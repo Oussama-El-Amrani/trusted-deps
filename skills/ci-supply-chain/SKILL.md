@@ -45,10 +45,12 @@ for detailed attack scenarios and hardened workflow patterns.
 
 ---
 
-## Step 3: Configure Release Cooldowns & Automated Pinning
+## Step 3: Configure Release Cooldowns & Required CI Gate Template
 
 To defend against freshly published supply-chain malware (which is typically
 detected and pulled within 24–72 hours), configure a **7-day minimum release
 age cooldown** for automated dependency updates (except urgent security
-patches). Use the ready-to-drop Renovate template in
-[resources/renovate-cooldown.json](./resources/renovate-cooldown.json).
+patches) and enforce required CI supply-chain status checks:
+
+- **Renovate cooldown template**: [resources/renovate-cooldown.json](./resources/renovate-cooldown.json)
+- **GitHub Actions CI gate template** (runs `safedep` `--json` CLIs + `govulncheck`, `cargo-deny`, `pip-audit`, `trivy`, `cosign`): [resources/safedep-ci-gate.yml](./resources/safedep-ci-gate.yml)

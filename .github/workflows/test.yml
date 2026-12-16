@@ -1,0 +1,31 @@
+name: safedep CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test Scripts, Hooks & Self-Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Compile-check all Python scripts
+        run: python3 -m py_compile skills/*/scripts/*.py hooks/*.py tests/*.py
+
+      - name: Run zero-dependency unittest suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Self-audit CI workflows with safedep
+        run: python3 skills/ci-supply-chain/scripts/audit_ci_pipelines.py --path .

@@ -252,11 +252,11 @@ cp hooks/pretooluse_dep_guard.py /path/to/your-project/.claude/hooks/
 # Merge hooks/claude-code-settings.json into .claude/settings.json
 ```
 
-### 2. Required GitHub Actions CI Status Check (`.github/workflows/safedep-ci-gate.yml`)
+### 2. Required GitHub Actions CI Status Check Template (`skills/ci-supply-chain/resources/safedep-ci-gate.yml`)
 
-Copy [`.github/workflows/safedep-ci-gate.yml`](./.github/workflows/safedep-ci-gate.yml)
-into your target repository and mark both jobs as **Required Status Checks** in
-branch protection:
+Copy [`skills/ci-supply-chain/resources/safedep-ci-gate.yml`](./skills/ci-supply-chain/resources/safedep-ci-gate.yml)
+into your target application repository's `.github/workflows/` directory and
+mark both jobs as **Required Status Checks** in branch protection:
 - **`safedep-json-gates`**: Runs `audit_repo_deps.py --online --json`,
   `audit_ci_pipelines.py --json`, and `audit_containers.py --json`, uploading
   JSON reports as artifacts.
@@ -276,11 +276,13 @@ Follows the [Agent Skills](https://agentskills.io) progressive-disclosure layout
 safedep/
 ├── .github/
 │   └── workflows/
-│       └── safedep-ci-gate.yml
+│       └── test.yml                  # CI testing safedep's own scripts & hooks
 ├── hooks/
 │   ├── antigravity-hooks.json
 │   ├── claude-code-settings.json
 │   └── pretooluse_dep_guard.py
+├── tests/
+│   └── test_safedep.py               # Zero-dependency unittest suite
 ├── LICENSE
 ├── README.md
 └── skills/
@@ -338,7 +340,8 @@ safedep/
     │   ├── references/
     │   │   └── ci-threats-and-controls.md
     │   ├── resources/
-    │   │   └── renovate-cooldown.json
+    │   │   ├── renovate-cooldown.json
+    │   │   └── safedep-ci-gate.yml
     │   └── scripts/
     │       └── audit_ci_pipelines.py
     └── container-supply-chain/
