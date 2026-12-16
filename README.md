@@ -42,6 +42,7 @@ This suite enforces:
 | **[`library-selection`](./skills/library-selection/SKILL.md)** | Evaluating, comparing, or adopting a **new** third-party library, SDK, or framework | Stdlib-first gate, hard-gate disqualifiers, 0–100 weighted scoring rubric, supply-chain gates, ADR template (`scripts/audit_package.py`) |
 | **[`license-compliance`](./skills/license-compliance/SKILL.md)** | Verifying direct or transitive SPDX licenses and dual-license expressions | Strict permissive-only allowlist, compound `AND`/`OR`/`WITH` SPDX parser, transitive license scanner commands (`scripts/check_license.py`) |
 | **[`dependency-deprecation-audit`](./skills/dependency-deprecation-audit/SKILL.md)** | Checking deprecation, EOL, archived repos, yanked/retracted versions, or planning a library migration | `CRITICAL_EOL` / `DEPRECATED` / `STALE_REVIEW` / `HEALTHY` classification, strangler-fig migration playbook (`scripts/check_deprecation.py`) |
+| **[`dependency-trust`](./skills/dependency-trust/SKILL.md)** | Evaluating whether a library is **production-maintained** vs a **hobby/weekend project** or single-author abandonware | Bus factor & contributor concentration, org vs personal repo, SemVer & release cadence, CI & `SECURITY.md`, hobby red flags (`scripts/check_trust.py`) |
 
 ---
 
@@ -68,7 +69,7 @@ Automatically detects and installs into Claude Code, Antigravity, Cursor,
 Codex, Windsurf, and more:
 
 ```bash
-# Install all 4 skills
+# Install all 5 skills
 npx skills add <owner>/safedep
 
 # Or install a single skill
@@ -172,6 +173,8 @@ you ask prompts like:
   > *"Verify if `(Apache-2.0 OR GPL-2.0-only)` and all transitive dependencies in this project comply with our permissive-only license policy."*
 - **Auditing deprecations & planning migrations:**
   > *"Check if any of our dependencies are deprecated or archived and give me a zero-downtime migration plan."*
+- **Evaluating maintainer trust (production vs hobby project):**
+  > *"Is this GitHub library a trusted, actively maintained production project or a hobby/weekend project?"*
 
 ---
 
@@ -192,6 +195,9 @@ python3 skills/license-compliance/scripts/check_license.py "(MIT OR Apache-2.0)"
 
 # 4. Check deprecation flags, GitHub repo archival, and release staleness
 python3 skills/dependency-deprecation-audit/scripts/check_deprecation.py --ecosystem npm --package moment [--json]
+
+# 5. Evaluate maintainer trust & maturity (production-grade vs hobby project)
+python3 skills/dependency-trust/scripts/check_trust.py --repo google/uuid [--json]
 ```
 
 > **Tip:** Set `GITHUB_TOKEN` in your environment to avoid GitHub API rate
@@ -239,13 +245,22 @@ safedep/
     │   │   └── ecosystem-license-tools.md
     │   └── scripts/
     │       └── check_license.py
-    └── dependency-deprecation-audit/
+    ├── dependency-deprecation-audit/
+    │   ├── SKILL.md
+    │   ├── references/
+    │   │   ├── deprecation-signals.md
+    │   │   └── migration-playbook.md
+    │   └── scripts/
+    │       └── check_deprecation.py
+    └── dependency-trust/
         ├── SKILL.md
         ├── references/
-        │   ├── deprecation-signals.md
-        │   └── migration-playbook.md
+        │   ├── trust-vs-hobby-signals.md
+        │   └── maintainer-due-diligence.md
+        ├── examples/
+        │   └── sample-trust-verdicts.md
         └── scripts/
-            └── check_deprecation.py
+            └── check_trust.py
 ```
 
 ---

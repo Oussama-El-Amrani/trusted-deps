@@ -27,6 +27,10 @@ This skill coordinates the full mission-critical skill suite:
   [dependency-deprecation-audit](../dependency-deprecation-audit/SKILL.md) to
   detect archived repos, deprecated/yanked packages, and plan strangler-fig
   migrations.
+- **Trust & Maintainer Credibility**: Invoke
+  [dependency-trust](../dependency-trust/SKILL.md) to separate
+  production-maintained libraries from hobby/weekend projects and single-author
+  abandonware.
 - **Replacements**: Invoke [library-selection](../library-selection/SKILL.md)
   whenever a P0/P1 finding requires choosing a replacement library.
 

@@ -23,6 +23,8 @@ installing any package.
   [license-compliance](../license-compliance/SKILL.md).
 - For auditing existing dependencies for deprecation, EOL, or archival risk,
   load [dependency-deprecation-audit](../dependency-deprecation-audit/SKILL.md).
+- For verifying whether a library is truly production-maintained vs a hobby or
+  weekend project, load [dependency-trust](../dependency-trust/SKILL.md).
 
 ---
 
