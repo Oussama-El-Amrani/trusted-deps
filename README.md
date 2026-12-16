@@ -3,6 +3,7 @@
 > **Safe, mission-critical library selection & dependency auditing for AI coding agents.**
 
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-Standard-blue.svg)](https://agentskills.io)
+[![Compatible Agents](https://img.shields.io/badge/Agents-Claude_Code_%7C_Antigravity_%7C_Cursor_%7C_Codex_%7C_Copilot-purple.svg)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Scripts-Python_3_Stdlib_Only-brightgreen.svg)](https://www.python.org/)
 [![Ecosystems](https://img.shields.io/badge/Ecosystems-Go_%7C_JS/TS_%7C_Python_%7C_Rust_%7C_Java-informational.svg)](#supported-ecosystems)
@@ -56,10 +57,18 @@ This suite enforces:
 
 ## Installation
 
-### Via `skills` CLI (Recommended — works with Antigravity, Claude Code, Cursor, Codex, etc.)
+`safedep` follows the open [Agent Skills](https://agentskills.io) standard and
+works out of the box with **Claude Code**, **Google Antigravity**, **Cursor**,
+**OpenAI Codex CLI**, **GitHub Copilot**, **Windsurf**, and any other
+Agent Skills-compatible coding assistant.
+
+### Option 1: Universal Installer (`npx skills` — Recommended)
+
+Automatically detects and installs into Claude Code, Antigravity, Cursor,
+Codex, Windsurf, and more:
 
 ```bash
-# Install all 4 skills from this repository
+# Install all 4 skills
 npx skills add <owner>/safedep
 
 # Or install a single skill
@@ -67,20 +76,85 @@ npx skills add <owner>/safedep --skill dependency-audit
 npx skills add <owner>/safedep --skill library-selection
 ```
 
-### Manual Installation
+### Option 2: Agent-Specific Installation
 
-**Project-local (shared with your team via Git):**
+First, clone this repository (or download a release):
 
 ```bash
-mkdir -p /path/to/your-project/.agents/skills
-cp -r skills/* /path/to/your-project/.agents/skills/
+git clone https://github.com/<owner>/safedep.git
+cd safedep
 ```
 
-**Global (Antigravity / machine-local):**
+Then copy `skills/*` to your agent's project-local or global skills directory:
+
+| AI Agent | Project-Local Path (Shared via Git) | Global Path (Machine-Local) |
+| :--- | :--- | :--- |
+| **Claude Code** | `.claude/skills/` | `~/.claude/skills/` |
+| **Google Antigravity** | `.agents/skills/` | `~/.gemini/config/skills/` |
+| **Cursor** | `.cursor/skills/` (or `.agents/skills/`) | `~/.cursor/skills/` |
+| **OpenAI Codex CLI** | `.agents/skills/` | `~/.codex/skills/` |
+| **GitHub Copilot** | `.github/skills/` (or `.agents/skills/`) | `~/.copilot/skills/` |
+| **Windsurf** | `.windsurf/skills/` | `~/.codeium/windsurf/skills/` |
+
+#### Claude Code
 
 ```bash
+# Project-local
+mkdir -p /path/to/your-project/.claude/skills
+cp -r skills/* /path/to/your-project/.claude/skills/
+
+# Global (all projects)
+mkdir -p ~/.claude/skills
+cp -r skills/* ~/.claude/skills/
+```
+
+#### Google Antigravity
+
+```bash
+# Project-local
+mkdir -p /path/to/your-project/.agents/skills
+cp -r skills/* /path/to/your-project/.agents/skills/
+
+# Global (all projects)
 mkdir -p ~/.gemini/config/skills
 cp -r skills/* ~/.gemini/config/skills/
+```
+
+#### Cursor
+
+```bash
+# Project-local
+mkdir -p /path/to/your-project/.cursor/skills
+cp -r skills/* /path/to/your-project/.cursor/skills/
+
+# Global (all projects)
+mkdir -p ~/.cursor/skills
+cp -r skills/* ~/.cursor/skills/
+```
+
+#### OpenAI Codex CLI
+
+```bash
+# Project-local
+mkdir -p /path/to/your-project/.agents/skills
+cp -r skills/* /path/to/your-project/.agents/skills/
+
+# Global (all projects)
+mkdir -p ~/.codex/skills
+cp -r skills/* ~/.codex/skills/
+```
+
+#### GitHub Copilot & Windsurf
+
+```bash
+# GitHub Copilot (project-local)
+mkdir -p /path/to/your-project/.github/skills
+cp -r skills/* /path/to/your-project/.github/skills/
+
+# Windsurf (project-local / global)
+mkdir -p /path/to/your-project/.windsurf/skills
+cp -r skills/* /path/to/your-project/.windsurf/skills/
+# Global: cp -r skills/* ~/.codeium/windsurf/skills/
 ```
 
 ---
