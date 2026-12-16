@@ -6,10 +6,11 @@ description: >-
   libraries and manifests (go.mod, package.json, pyproject.toml,
   requirements.txt, Cargo.toml, pom.xml, build.gradle) for CVEs, supply-chain
   risk, permissive-only license compliance, deprecation, major-version lag,
-  lockfile/pinning hygiene, unused or duplicate/overlapping dependencies, and
-  SBOM readiness. Composes license-compliance, dependency-deprecation-audit,
-  and library-selection to produce a prioritized P0-P3 risk report and
-  remediation backlog.
+  lockfile/pinning hygiene, unused or duplicate/overlapping dependencies,
+  category peer benchmarking against proven industry standards, and SBOM
+  readiness. Composes license-compliance, dependency-deprecation-audit,
+  dependency-trust, and library-selection to produce a prioritized P0-P3 risk
+  report and standard-library/industry-leader recommendations.
 ---
 
 # Mission-Critical Existing Dependency Audit
@@ -101,26 +102,69 @@ Verify every category in
 
 ---
 
-## Step 4: Triage Findings (P0–P3)
+## Step 4: Mandatory Category Peer Benchmark (Standardization Check)
+
+Never stop at "no CVEs found" — a dependency with zero known CVEs can still be
+an unvetted hobby project or niche library when a widely adopted, battle-tested
+industry standard (or language stdlib) exists.
+
+For **every direct production dependency** — and **strictly mandatory** for any
+dependency that is not `PRODUCTION_GRADE`, is hosted on a personal `User`
+account, has bus factor = 1, low downloads/importers, or legacy status:
+
+1. **Classify its functional category** (e.g., YAML parser, WebSocket server,
+   SQLite driver, HTTP router, CLI framework, state manager, template engine,
+   CSS utility, validation, auth/JWT, logging).
+2. **Identify the top 3–5 competing peers** in the same ecosystem and category
+   using [../library-selection/references/category-leaders.md](../library-selection/references/category-leaders.md)
+   plus stdlib availability.
+3. **Run the live peer benchmark script**:
+   ```bash
+   python3 <library-selection-dir>/scripts/benchmark_peers.py \
+     --ecosystem <go|npm|pypi|crates|maven> \
+     --current <current-pkg> \
+     --peers <peer1,peer2,peer3> \
+     --category "<functional-category>" [--json]
+   ```
+4. **Act on the verdict**:
+   - **`HOBBY_OR_NICHE_CHOICE`** (exit `1`): Flag as **`P1`** if on a
+     mission-critical path (auth, payments, DB, networking, parsing, core API),
+     or **`P2`** on a non-critical path, and recommend migrating to the top
+     `PRODUCTION_GRADE` standard (or stdlib).
+   - **`BETTER_STANDARD_EXISTS`** (exit `2`): Record in the **"Category Peer
+     Benchmark & Standard Recommendations"** table as **`P2`** with concrete
+     evidence and migration effort.
+   - **`STANDARD_CHOICE`** (exit `0`): Confirmed aligned with ecosystem
+     consensus.
+   - **`ERROR`** (exit `3`): Fail-closed — mark as `UNVERIFIED` (never treat as
+     `STANDARD_CHOICE`) and fall back to manual verification.
+
+---
+
+## Step 5: Triage Findings (P0–P3)
 
 Classify every finding strictly using
 [references/triage-severity-matrix.md](./references/triage-severity-matrix.md):
 
 - **`P0` (Critical — Immediate Blocker)**: Reachable Critical/High CVE,
-  forbidden license (`GPL`/`AGPL`/`BUSL`/`SSPL`/proprietary) in production,
-  active supply-chain compromise, or `CRITICAL_EOL` library.
+  forbidden license (`GPL`/`AGPL`/`LGPL`/`MPL`/`BUSL`/`SSPL`/proprietary) in
+  production, active supply-chain compromise, or `CRITICAL_EOL` library.
 - **`P1` (High — Fix This Sprint)**: Deprecated/archived production library,
-  missing lockfile in production service, mutable git-branch/unpinned `*`
-  dependency, or High CVE in non-critical path.
-- **`P2` (Medium — Planned Backlog)**: Unused production dependencies,
-  overlapping libraries, duplicate major versions, N-2 major-version lag,
-  dev-only packages leaking into prod dependencies, or missing SBOM pipeline.
+  **hobby/single-maintainer (`HOBBY_OR_NICHE_CHOICE`) library on a
+  mission-critical path despite a clear mainstream standard**, missing lockfile
+  in production service, mutable git-branch/unpinned `*` dependency, or High
+  CVE in non-critical path.
+- **`P2` (Medium — Planned Backlog)**: Hobby/niche library on a non-critical
+  path when a better standard exists (`BETTER_STANDARD_EXISTS`), unused
+  production dependencies, overlapping libraries, duplicate major versions, N-2
+  major-version lag, dev-only packages leaking into prod dependencies, or
+  missing SBOM pipeline.
 - **`P3` (Low — Hygiene)**: Minor version drift, stale-but-healthy utility
   packages needing periodic review, optional documentation improvements.
 
 ---
 
-## Step 5: Produce the Audit Report & Remediation Backlog
+## Step 6: Produce the Audit Report & Remediation Backlog
 
 Deliver the findings using
 [resources/dependency-audit-report.md](./resources/dependency-audit-report.md)

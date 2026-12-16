@@ -53,7 +53,16 @@ deprecation flags, OSV.dev vulnerabilities, and maintainer trust tier:
 ```bash
 python3 <library-selection-dir>/scripts/audit_package.py --ecosystem <go|npm|pypi|crates|maven> --package <name> [--github owner/repo] [--json]
 python3 <dependency-trust-dir>/scripts/check_trust.py --repo <owner/repo> [--json]
+# Benchmark against the top 3-5 competing category leaders (see references/category-leaders.md)
+python3 <library-selection-dir>/scripts/benchmark_peers.py --ecosystem <go|npm|pypi|crates|maven> --current <name> --peers <peer1,peer2,peer3> --category "<category>" [--json]
 ```
+
+Always compare any candidate against the proven category leaders in
+[references/category-leaders.md](./references/category-leaders.md) using
+`benchmark_peers.py`. If `benchmark_peers.py` flags `HOBBY_OR_NICHE_CHOICE`
+(exit `1`) or `BETTER_STANDARD_EXISTS` (exit `2`), default to recommending the
+higher-trust, widely adopted industry standard unless the user has a documented
+architectural reason to pick a niche alternative.
 
 **Fail-Closed Rule (No Rationalization):**
 - Exit codes are unified: `0` = verified clean, `1` = `REJECT`, `2` = `REVIEW`,

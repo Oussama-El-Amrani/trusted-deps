@@ -30,6 +30,7 @@ This suite enforces:
 - **Strict Permissive-Only licensing** (`MIT`, `Apache-2.0`, `BSD`, `ISC`, `0BSD`, `Unlicense`, `CC0-1.0`, `Zlib`, `BSL-1.0`) — auto-rejecting `GPL`, `AGPL`, `LGPL`, `MPL`, `BUSL-1.1`, `SSPL-1.0`, `Elastic-2.0`, and proprietary licenses
 - **Hard-gate security & supply-chain checks** (OSV.dev CVEs, transitive bloat, bus factor, maintainer reputation, install-script hooks, SBOM readiness)
 - **Deprecation, archival & staleness detection** with safe strangler-fig migration playbooks
+- **Automatic Category Peer Benchmarking** comparing current/candidate packages against the top 3–5 proven industry standards so agents never settle for hobby or niche libraries
 - **Prioritized P0–P3 remediation reporting** for auditing existing repositories
 
 ---
@@ -39,7 +40,7 @@ This suite enforces:
 | Skill | Trigger / Use Case | What It Enforces |
 | :--- | :--- | :--- |
 | **[`dependency-audit`](./skills/dependency-audit/SKILL.md)** | Auditing an **existing repository's** dependencies (`go.mod`, `package.json`, `requirements*.txt`, `Cargo.toml`, `pom.xml`) | Multi-ecosystem manifest discovery, lockfile & pinning hygiene, dev-in-prod leaks, overlapping/unused deps, OSV.dev batch CVE lookup, P0–P3 risk report (`scripts/audit_repo_deps.py`) |
-| **[`library-selection`](./skills/library-selection/SKILL.md)** | Evaluating, comparing, or adopting a **new** third-party library, SDK, or framework | Stdlib-first gate, hard-gate disqualifiers, 0–100 weighted scoring rubric, supply-chain gates, ADR template (`scripts/audit_package.py`) |
+| **[`library-selection`](./skills/library-selection/SKILL.md)** | Evaluating, comparing, or adopting a **new** third-party library, SDK, or framework | Stdlib-first gate, hard-gate disqualifiers, 0–100 weighted scoring rubric, Category Peer Benchmark (`scripts/benchmark_peers.py` + `references/category-leaders.md`), ADR template (`scripts/audit_package.py`) |
 | **[`license-compliance`](./skills/license-compliance/SKILL.md)** | Verifying direct or transitive SPDX licenses and dual-license expressions | Strict permissive-only allowlist, compound `AND`/`OR`/`WITH` SPDX parser, transitive license scanner commands (`scripts/check_license.py`) |
 | **[`dependency-deprecation-audit`](./skills/dependency-deprecation-audit/SKILL.md)** | Checking deprecation, EOL, archived repos, yanked/retracted versions, or planning a library migration | `CRITICAL_EOL` / `DEPRECATED` / `STALE_REVIEW` / `HEALTHY` classification, strangler-fig migration playbook (`scripts/check_deprecation.py`) |
 | **[`dependency-trust`](./skills/dependency-trust/SKILL.md)** | Evaluating whether a library is **production-maintained** vs a **hobby/weekend project** or single-author abandonware | Bus factor & contributor concentration, org vs personal repo, SemVer & release cadence, CI & `SECURITY.md`, hobby red flags (`scripts/check_trust.py`) |
@@ -194,6 +195,9 @@ python3 skills/dependency-audit/scripts/audit_repo_deps.py --path . [--online] [
 # 2. Audit a candidate package before adopting it (registry + GitHub health + OSV.dev CVEs)
 python3 skills/library-selection/scripts/audit_package.py --ecosystem go --package github.com/google/uuid [--json]
 
+# 2b. Benchmark a package against top competing category leaders (Adoption + Maintenance + Trust + Security)
+python3 skills/library-selection/scripts/benchmark_peers.py --ecosystem npm --current moment --peers date-fns,luxon,dayjs --category "Date/Time" [--json]
+
 # 3. Validate an SPDX license expression against the strict permissive-only policy
 python3 skills/license-compliance/scripts/check_license.py "(MIT OR Apache-2.0)" [--json]
 
@@ -239,11 +243,13 @@ safedep/
     ├── library-selection/
     │   ├── SKILL.md
     │   ├── references/
+    │   │   ├── category-leaders.md
     │   │   ├── scoring-rubric.md
     │   │   ├── supply-chain-security.md
     │   │   └── ecosystems.md
     │   ├── scripts/
-    │   │   └── audit_package.py
+    │   │   ├── audit_package.py
+    │   │   └── benchmark_peers.py
     │   ├── resources/
     │   │   └── library-evaluation-adr.md
     │   └── examples/

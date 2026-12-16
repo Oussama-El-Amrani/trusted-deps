@@ -71,8 +71,8 @@ Classify every evaluated dependency into one of four tiers:
 | :--- | :--- | :--- |
 | **`PRODUCTION_GRADE`** | Foundation or established org backing, bus factor >= 3, active releases (`>= v1.0.0`), passing CI, `SECURITY.md`, responsive triage | **Approved** for core & security-critical paths |
 | **`COMMUNITY_MATURE`** | Active multi-maintainer community (bus factor >= 2), proven release discipline, CI & tests, responsive security fixes | **Approved**; pin exact version & monitor advisories |
-| **`EARLY_STAGE`** | Active and promising, but young (< 12 mo), pre-1.0, or small maintainer team (bus factor 1–2) | **Conditional only** — non-critical paths, wrap behind internal adapter, set 6-month review |
-| **`HOBBY_OR_UNMAINTAINED`** | Personal weekend project, single-author burst + silence, no CI/tests, archived, or ignored issues/CVEs | **REJECT** for mission-critical software; choose an established alternative or write a minimal internal module |
+| **`EARLY_STAGE`** | Active and promising, but young (< 12 mo), pre-1.0, or small maintainer team (bus factor 1–2) | **Conditional only** — run `../library-selection/scripts/benchmark_peers.py` against [category-leaders.md](../library-selection/references/category-leaders.md) first; adopt only if no `PRODUCTION_GRADE` peer exists, wrap behind an adapter, set 6-month review |
+| **`HOBBY_OR_UNMAINTAINED`** | Personal weekend project, single-author burst + silence, no CI/tests, archived, or ignored issues/CVEs | **REJECT** for mission-critical software; run `../library-selection/scripts/benchmark_peers.py` to recommend the proven mainstream industry standard (or stdlib) |
 
 See [examples/sample-trust-verdicts.md](./examples/sample-trust-verdicts.md) for
 worked evaluations.

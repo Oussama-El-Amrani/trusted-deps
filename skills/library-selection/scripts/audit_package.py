@@ -211,6 +211,7 @@ def fetch_crates(package: str, version: str | None = None) -> dict[str, Any]:
         "created_at": crate.get("created_at"),
         "last_release": matched.get("created_at") or crate.get("updated_at"),
         "downloads": crate.get("downloads"),
+        "recent_downloads": crate.get("recent_downloads"),
         "repository_url": crate.get("repository"),
     }
 

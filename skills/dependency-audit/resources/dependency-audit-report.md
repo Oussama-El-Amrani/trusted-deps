@@ -45,7 +45,15 @@
 
 ---
 
-## 3. Overlap, Bloat & Hygiene Summary
+## 3. Category Peer Benchmark & Standard Recommendations
+
+| Current Library | Category | Trust/Adoption Score | Top Industry Standard(s) | Why Switch (Evidence) | Migration Effort |
+| :--- | :--- | :---: | :--- | :--- | :---: |
+| | | `XX/100` (`TIER`) | | | `Low` / `Med` / `High` |
+
+---
+
+## 4. Overlap, Bloat & Hygiene Summary
 
 - **Overlapping Libraries Detected**: _e.g., `axios` + `node-fetch` -> standardize on native `fetch`._
 - **Unused Dependencies to Prune**: _List packages._
@@ -53,7 +61,7 @@
 
 ---
 
-## 4. Recommended Next Actions (Ordered)
+## 5. Recommended Next Actions (Ordered)
 
 1. _Immediate P0 fix / security patch / license removal_
 2. _Lockfile & pinning hardening_
