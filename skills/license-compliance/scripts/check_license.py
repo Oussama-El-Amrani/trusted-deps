@@ -2,7 +2,13 @@
 """Zero-dependency SPDX license expression validator (Strict Permissive-Only).
 
 Supports compound SPDX expressions with parentheses, AND, OR, and WITH operators.
-Exit code 0 = ALLOWED, exit code 1 = REJECTED.
+Validates WITH exceptions against a strict safe-exception allowlist and rejects
+any unrecognized characters or unknown licenses (fail-closed).
+
+Exit codes:
+  0 = ALLOWED
+  1 = REJECTED
+  3 = INVALID_INPUT / SYNTAX_ERROR
 """
 
 from __future__ import annotations
@@ -28,6 +34,34 @@ PERMISSIVE_ALLOWLIST = {
     "BSL-1.0",  # Boost Software License 1.0 (NOT Business Source License BUSL-1.1)
 }
 
+# Canonical case-insensitive lookup for allowlisted SPDX IDs + common registry aliases
+CANONICAL_ALLOWLIST = {lic.lower(): lic for lic in PERMISSIVE_ALLOWLIST}
+COMMON_ALIASES = {
+    "apache 2.0": "Apache-2.0",
+    "apache2": "Apache-2.0",
+    "apache-2": "Apache-2.0",
+    "apache license 2.0": "Apache-2.0",
+    "apache software license": "Apache-2.0",
+    "mit license": "MIT",
+    "bsd 3-clause": "BSD-3-Clause",
+    "bsd 2-clause": "BSD-2-Clause",
+    "isc license": "ISC",
+    "the unlicense": "Unlicense",
+    "boost software license 1.0": "BSL-1.0",
+}
+
+# Strictly allowlisted non-restrictive SPDX exceptions for WITH clauses.
+# Commercial/restrictive clauses like Commons-Clause are NEVER allowed.
+SAFE_WITH_EXCEPTIONS = {
+    "llvm-exception": "LLVM-exception",
+    "gcc-exception-3.1": "GCC-exception-3.1",
+    "classpath-exception-2.0": "Classpath-exception-2.0",
+    "bison-exception-2.2": "Bison-exception-2.2",
+    "autoconf-exception-2.0": "Autoconf-exception-2.0",
+    "autoconf-exception-3.0": "Autoconf-exception-3.0",
+    "swift-exception": "Swift-exception",
+}
+
 DENY_PREFIXES = (
     "GPL",
     "AGPL",
@@ -46,7 +80,39 @@ DENY_PREFIXES = (
     "Commons-Clause",
 )
 
-TOKEN_RE = re.compile(r"\(|\)|\bAND\b|\bOR\b|\bWITH\b|[A-Za-z0-9.+_-]+")
+# Strict scanner: every non-whitespace character MUST match a valid token or fail.
+TOKEN_SPEC = re.compile(r"\s*(?:(\()|(\))|([A-Za-z0-9.+_-]+)|(\S))")
+
+
+def normalize_expression(expr: str) -> str:
+    cleaned = expr.strip()
+    if cleaned.lower() in COMMON_ALIASES:
+        return COMMON_ALIASES[cleaned.lower()]
+    # Support Rust/legacy slash syntax like "MIT/Apache-2.0" -> "MIT OR Apache-2.0"
+    if "/" in cleaned and "://" not in cleaned:
+        cleaned = re.sub(r"\s*/\s*", " OR ", cleaned)
+    return cleaned
+
+
+def tokenize_strict(expr: str) -> tuple[list[str], str | None]:
+    tokens: list[str] = []
+    pos = 0
+    length = len(expr)
+    while pos < length:
+        m = TOKEN_SPEC.match(expr, pos)
+        if not m:
+            break
+        if m.group(4) is not None:
+            return [], f"Illegal character '{m.group(4)}' in SPDX expression"
+        tok = m.group(1) or m.group(2) or m.group(3)
+        if tok is not None:
+            upper = tok.upper()
+            if upper in ("AND", "OR", "WITH"):
+                tokens.append(upper)
+            else:
+                tokens.append(tok)
+        pos = m.end()
+    return tokens, None
 
 
 class SPDXParser:
@@ -64,19 +130,22 @@ class SPDXParser:
         self.pos += 1
         return tok
 
-    def parse(self) -> tuple[bool, list[str], list[str]]:
+    def parse(self) -> tuple[bool, list[str], list[str], bool]:
+        """Returns (allowed, elected_permissive, rejected_reasons, syntax_error)."""
         if not self.tokens:
-            return False, [], ["Empty license expression"]
-        result = self.parse_or()
+            return False, [], ["Empty license expression"], True
+        ok, allowed, rejected, syntax_err = self.parse_or()
         if self.peek() is not None:
-            return False, [], [f"Unexpected token '{self.peek()}' in SPDX expression"]
-        return result
+            return False, [], [f"Unexpected token '{self.peek()}' in SPDX expression"], True
+        return ok, allowed, rejected, syntax_err
 
-    def parse_or(self) -> tuple[bool, list[str], list[str]]:
-        left_ok, left_allowed, left_rejected = self.parse_and()
+    def parse_or(self) -> tuple[bool, list[str], list[str], bool]:
+        left_ok, left_allowed, left_rejected, left_err = self.parse_and()
         while self.peek() == "OR":
             self.consume()
-            right_ok, right_allowed, right_rejected = self.parse_and()
+            right_ok, right_allowed, right_rejected, right_err = self.parse_and()
+            if left_err or right_err:
+                return False, [], left_rejected + right_rejected, True
             if left_ok or right_ok:
                 allowed = (left_allowed if left_ok else []) + (right_allowed if right_ok else [])
                 left_ok, left_allowed, left_rejected = True, allowed, []
@@ -84,40 +153,54 @@ class SPDXParser:
                 left_ok = False
                 left_allowed = []
                 left_rejected = left_rejected + right_rejected
-        return left_ok, left_allowed, left_rejected
+        return left_ok, left_allowed, left_rejected, left_err
 
-    def parse_and(self) -> tuple[bool, list[str], list[str]]:
-        left_ok, left_allowed, left_rejected = self.parse_primary()
+    def parse_and(self) -> tuple[bool, list[str], list[str], bool]:
+        left_ok, left_allowed, left_rejected, left_err = self.parse_primary()
         while self.peek() == "AND":
             self.consume()
-            right_ok, right_allowed, right_rejected = self.parse_primary()
+            right_ok, right_allowed, right_rejected, right_err = self.parse_primary()
+            if left_err or right_err:
+                return False, [], left_rejected + right_rejected, True
             left_ok = left_ok and right_ok
             left_allowed = left_allowed + right_allowed
             left_rejected = left_rejected + right_rejected
-        return left_ok, left_allowed, left_rejected
+        return left_ok, left_allowed, left_rejected, left_err
 
-    def parse_primary(self) -> tuple[bool, list[str], list[str]]:
+    def parse_primary(self) -> tuple[bool, list[str], list[str], bool]:
         tok = self.peek()
         if tok == "(":
             self.consume()
-            res = self.parse_or()
+            ok, allowed, rejected, err = self.parse_or()
             if self.peek() != ")":
-                return False, [], ["Unclosed parenthesis in SPDX expression"]
+                return False, [], ["Unclosed parenthesis in SPDX expression"], True
             self.consume()
-            return res
+            return ok, allowed, rejected, err
         if tok is None or tok in (")", "AND", "OR", "WITH"):
-            return False, [], [f"Invalid SPDX syntax near '{tok}'"]
-        lic = self.consume()
+            return False, [], [f"Invalid SPDX syntax near '{tok}'"], True
+
+        raw_lic = self.consume()
+        canonical_lic = CANONICAL_ALLOWLIST.get(raw_lic.lower())
+
         if self.peek() == "WITH":
             self.consume()
-            exc = self.consume() if self.peek() else "UNKNOWN"
-            # Base license must still be strictly permissive; flag exceptions for review if non-standard.
-            if lic in PERMISSIVE_ALLOWLIST:
-                return True, [f"{lic} WITH {exc}"], []
-            return False, [], [f"{lic} WITH {exc} (base license not permissive)"]
-        if lic in PERMISSIVE_ALLOWLIST:
-            return True, [lic], []
-        return False, [], [classify_rejection(lic)]
+            exc = self.peek()
+            if exc is None or exc in ("(", ")", "AND", "OR", "WITH"):
+                return False, [], [f"Missing exception identifier after '{raw_lic} WITH'"], True
+            exc = self.consume()
+            canonical_exc = SAFE_WITH_EXCEPTIONS.get(exc.lower())
+            if canonical_lic and canonical_exc:
+                return True, [f"{canonical_lic} WITH {canonical_exc}"], [], False
+            reasons: list[str] = []
+            if not canonical_lic:
+                reasons.append(classify_rejection(raw_lic))
+            if not canonical_exc:
+                reasons.append(f"{raw_lic} WITH {exc} (exception '{exc}' is not in the safe-exception allowlist)")
+            return False, [], reasons, False
+
+        if canonical_lic:
+            return True, [canonical_lic], [], False
+        return False, [], [classify_rejection(raw_lic)], False
 
 
 def classify_rejection(lic: str) -> str:
@@ -131,13 +214,21 @@ def classify_rejection(lic: str) -> str:
 
 
 def evaluate_expression(expr: str) -> dict[str, Any]:
-    cleaned = expr.strip()
-    tokens = TOKEN_RE.findall(cleaned)
+    normalized = normalize_expression(expr)
+    tokens, tok_err = tokenize_strict(normalized)
+    if tok_err:
+        return {
+            "expression": expr.strip(),
+            "verdict": "SYNTAX_ERROR",
+            "elected_permissive": [],
+            "rejected_reasons": [tok_err],
+        }
     parser = SPDXParser(tokens)
-    allowed, elected, rejected = parser.parse()
+    allowed, elected, rejected, syntax_err = parser.parse()
+    verdict = "SYNTAX_ERROR" if syntax_err else ("ALLOWED" if allowed else "REJECTED")
     return {
-        "expression": cleaned,
-        "verdict": "ALLOWED" if allowed else "REJECTED",
+        "expression": expr.strip(),
+        "verdict": verdict,
         "elected_permissive": sorted(set(elected)),
         "rejected_reasons": sorted(set(rejected)),
     }
@@ -162,7 +253,11 @@ def main() -> int:
         for reason in result["rejected_reasons"]:
             print(f"  [REJECT] {reason}")
 
-    return 0 if result["verdict"] == "ALLOWED" else 1
+    if result["verdict"] == "ALLOWED":
+        return 0
+    if result["verdict"] == "SYNTAX_ERROR":
+        return 3
+    return 1
 
 
 if __name__ == "__main__":

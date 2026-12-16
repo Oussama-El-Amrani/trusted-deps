@@ -10,7 +10,7 @@ and enforce the permissive-only allowlist in CI.
 go-licenses report ./...
 
 # Fail if any forbidden license is present
-go-licenses check ./... --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,0BSD,Unlicense,Zlib,BSL-1.0
+go-licenses check ./... --allowed_licenses=MIT,MIT-0,Apache-2.0,BSD-2-Clause,BSD-3-Clause,BSD-3-Clause-Clear,ISC,0BSD,Unlicense,CC0-1.0,Zlib,BSL-1.0
 ```
 
 ## JavaScript / TypeScript (npm / pnpm)
@@ -21,7 +21,7 @@ npx license-checker-rseidelsohn --production --summary
 
 # Fail on any license outside the permissive allowlist
 npx license-checker-rseidelsohn --production \
-  --onlyAllow "MIT;MIT-0;Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;Unlicense;CC0-1.0;Zlib"
+  --onlyAllow "MIT;MIT-0;Apache-2.0;BSD-2-Clause;BSD-3-Clause;BSD-3-Clause-Clear;ISC;0BSD;Unlicense;CC0-1.0;Zlib;BSL-1.0"
 ```
 
 ## Python (PyPI)
@@ -45,11 +45,14 @@ allow = [
   "Apache-2.0",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  "BSD-3-Clause-Clear",
   "ISC",
   "0BSD",
   "Unlicense",
+  "CC0-1.0",
   "Zlib",
   "BSL-1.0",
+  "MIT-0",
 ]
 ```
 

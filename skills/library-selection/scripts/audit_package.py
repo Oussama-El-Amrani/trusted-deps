@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Zero-dependency mission-critical package audit CLI.
+"""Zero-dependency mission-critical package audit CLI (Fail-Closed).
 
 Queries package registries (npm, PyPI, crates.io, Go proxy, Maven Central),
 GitHub repository health, deprecation flags, and OSV.dev vulnerabilities.
+
+Exit codes:
+  0 = PASS_HARD_GATES (all hard gates verified clean)
+  1 = REJECT (one or more hard-gate failures)
+  2 = REVIEW (warnings / manual verification required)
+  3 = ERROR (network/API failure or package not found — fail-closed)
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -16,23 +23,11 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any
 
 USER_AGENT = "safedep-library-audit/1.0"
-PERMISSIVE_ALLOWLIST = {
-    "MIT",
-    "MIT-0",
-    "Apache-2.0",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "BSD-3-Clause-Clear",
-    "ISC",
-    "0BSD",
-    "Unlicense",
-    "CC0-1.0",
-    "Zlib",
-    "BSL-1.0",  # Boost Software License 1.0 (NOT Business Source License)
-}
 
 OSV_ECOSYSTEM_MAP = {
     "npm": "npm",
@@ -43,15 +38,31 @@ OSV_ECOSYSTEM_MAP = {
 }
 
 
-def http_json(
+def load_license_evaluator():
+    """Load the shared strict SPDX evaluator from license-compliance skill."""
+    checker_path = Path(__file__).resolve().parents[2] / "license-compliance" / "scripts" / "check_license.py"
+    spec = importlib.util.spec_from_file_location("safedep_check_license", checker_path)
+    if spec and spec.loader:
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.evaluate_expression
+    return None
+
+
+def go_proxy_escape(module_path: str) -> str:
+    """Encode uppercase letters in Go module paths as '!<lower>' per proxy.golang.org spec."""
+    return re.sub(r"[A-Z]", lambda m: "!" + m.group(0).lower(), module_path)
+
+
+def http_fetch(
     url: str,
     *,
     method: str = "GET",
     payload: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     timeout: int = 15,
-) -> tuple[Any | None, str | None]:
-    req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+) -> tuple[str | None, str | None]:
+    req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
     data = None
@@ -61,18 +72,38 @@ def http_json(
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw), None
+            return resp.read().decode("utf-8", errors="replace"), None
     except urllib.error.HTTPError as exc:
         return None, f"HTTP {exc.code}: {exc.reason}"
     except Exception as exc:  # noqa: BLE001
         return None, str(exc)
 
 
+def http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+) -> tuple[Any | None, str | None]:
+    hdrs = {"Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    raw, err = http_fetch(url, method=method, payload=payload, headers=hdrs, timeout=timeout)
+    if err or raw is None:
+        return None, err
+    try:
+        return json.loads(raw), None
+    except json.JSONDecodeError as exc:
+        return None, f"Invalid JSON: {exc}"
+
+
 def extract_github_repo(url: str | None) -> str | None:
     if not url:
         return None
-    match = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/|$)", url)
+    cleaned = re.split(r"[#?]", url.strip(), maxsplit=1)[0]
+    match = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/|$)", cleaned)
     return match.group(1) if match else None
 
 
@@ -91,12 +122,15 @@ def fetch_npm(package: str) -> dict[str, Any]:
         lic = lic.get("type")
     times = data.get("time") or {}
     scripts = latest_meta.get("scripts") or {}
-    install_hooks = [k for k in ("preinstall", "install", "postinstall") if k in scripts]
+    install_hooks = [
+        k for k in ("preinstall", "install", "postinstall", "prepare", "preuninstall", "postuninstall") if k in scripts
+    ]
     return {
         "latest_version": latest,
         "license": lic,
         "deprecated": bool(latest_meta.get("deprecated")),
         "deprecation_message": latest_meta.get("deprecated"),
+        "created_at": times.get("created"),
         "last_release": times.get(latest) if latest else times.get("modified"),
         "direct_dependencies": len(latest_meta.get("dependencies") or {}),
         "maintainers_count": len(data.get("maintainers") or []),
@@ -127,14 +161,16 @@ def fetch_pypi(package: str) -> dict[str, Any]:
     lic = info.get("license_expression") or info.get("license")
     if not lic or len(str(lic)) > 80:
         lic_classifiers = [c.split("::")[-1].strip() for c in classifiers if c.startswith("License ::")]
-        lic = ", ".join(lic_classifiers) if lic_classifiers else lic
+        lic = lic_classifiers[0] if len(lic_classifiers) == 1 else (" OR ".join(lic_classifiers) if lic_classifiers else lic)
+    raw_reqs = info.get("requires_dist") or []
+    runtime_reqs = [r for r in raw_reqs if "extra ==" not in r and "extra==" not in r]
     return {
         "latest_version": version,
         "license": lic,
         "deprecated": yanked or inactive,
         "deprecation_message": info.get("yanked_reason") or ("Development Status :: 7 - Inactive" if inactive else None),
         "last_release": last_release,
-        "direct_dependencies": len(info.get("requires_dist") or []),
+        "direct_dependencies": len(runtime_reqs),
         "requires_python": info.get("requires_python"),
         "repository_url": repo_url,
     }
@@ -147,27 +183,30 @@ def fetch_crates(package: str) -> dict[str, Any]:
         return {"error": err or "invalid crates.io response"}
     crate = data.get("crate") or {}
     versions = data.get("versions") or []
-    latest = versions[0] if versions else {}
+    target_ver = crate.get("max_stable_version") or crate.get("newest_version")
+    matched = next((v for v in versions if v.get("num") == target_ver), versions[0] if versions else {})
     return {
-        "latest_version": crate.get("max_stable_version") or crate.get("newest_version"),
-        "license": latest.get("license"),
-        "deprecated": bool(latest.get("yanked")),
-        "deprecation_message": "Latest version yanked" if latest.get("yanked") else None,
-        "last_release": latest.get("updated_at") or crate.get("updated_at"),
+        "latest_version": target_ver,
+        "license": matched.get("license"),
+        "deprecated": bool(matched.get("yanked")),
+        "deprecation_message": "Latest version yanked" if matched.get("yanked") else None,
+        "created_at": crate.get("created_at"),
+        "last_release": matched.get("created_at") or crate.get("updated_at"),
         "downloads": crate.get("downloads"),
         "repository_url": crate.get("repository"),
     }
 
 
 def fetch_go(package: str) -> dict[str, Any]:
-    encoded = urllib.parse.quote(package, safe="/")
+    escaped = go_proxy_escape(package)
+    encoded = urllib.parse.quote(escaped, safe="/!")
     data, err = http_json(f"https://proxy.golang.org/{encoded}/@latest")
     if err or not isinstance(data, dict):
         return {"error": err or "invalid Go proxy response"}
     repo_url = f"https://{package}" if package.startswith("github.com/") else None
     return {
         "latest_version": data.get("Version"),
-        "license": None,  # Populated via GitHub or pkg.go.dev inspection
+        "license": None,
         "deprecated": False,
         "deprecation_message": None,
         "last_release": data.get("Time"),
@@ -187,19 +226,49 @@ def fetch_maven(package: str) -> dict[str, Any]:
     if not docs:
         return {"error": f"Artifact {package} not found on Maven Central"}
     doc = docs[0]
+    version = doc.get("latestVersion")
     ts = doc.get("timestamp")
     last_release = (
         dt.datetime.fromtimestamp(ts / 1000, tz=dt.timezone.utc).isoformat()
         if isinstance(ts, (int, float))
         else None
     )
+    # Inspect published POM for <licenses> and <relocation>
+    pom_license = None
+    relocated_to = None
+    repo_url = None
+    if version:
+        g_path = group_id.replace(".", "/")
+        pom_url = f"https://repo1.maven.org/maven2/{g_path}/{artifact_id}/{version}/{artifact_id}-{version}.pom"
+        pom_raw, pom_err = http_fetch(pom_url)
+        if pom_raw and not pom_err:
+            try:
+                root = ET.fromstring(pom_raw)
+                ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
+                lic_names = [
+                    (el.text or "").strip()
+                    for el in root.findall(f".//{ns}licenses/{ns}license/{ns}name")
+                    if (el.text or "").strip()
+                ]
+                if lic_names:
+                    pom_license = " OR ".join(lic_names)
+                reloc = root.find(f".//{ns}distributionManagement/{ns}relocation")
+                if reloc is not None:
+                    rg = (reloc.findtext(f"{ns}groupId") or group_id).strip()
+                    ra = (reloc.findtext(f"{ns}artifactId") or artifact_id).strip()
+                    relocated_to = f"{rg}:{ra}"
+                scm_url = root.findtext(f".//{ns}scm/{ns}url")
+                if scm_url:
+                    repo_url = scm_url.strip()
+            except ET.ParseError:
+                pass
     return {
-        "latest_version": doc.get("latestVersion"),
-        "license": None,  # Inspect published POM for license
-        "deprecated": False,
-        "deprecation_message": None,
+        "latest_version": version,
+        "license": pom_license,
+        "deprecated": bool(relocated_to),
+        "deprecation_message": f"Maven artifact relocated to {relocated_to}" if relocated_to else None,
         "last_release": last_release,
-        "repository_url": None,
+        "repository_url": repo_url,
     }
 
 
@@ -228,9 +297,13 @@ def fetch_osv(ecosystem: str, package: str, version: str | None) -> dict[str, An
     osv_eco = OSV_ECOSYSTEM_MAP.get(ecosystem)
     if not osv_eco:
         return {"error": f"Unsupported OSV ecosystem: {ecosystem}"}
-    payload: dict[str, Any] = {"package": {"name": package, "ecosystem": osv_eco}}
-    if version:
-        payload["version"] = version
+    if not version:
+        return {"error": "Cannot query OSV without a resolved version (fail-closed)"}
+    normalized_ver = version.lstrip("v") if ecosystem == "go" else version
+    payload: dict[str, Any] = {
+        "package": {"name": package, "ecosystem": osv_eco},
+        "version": normalized_ver,
+    }
     data, err = http_json("https://api.osv.dev/v1/query", method="POST", payload=payload)
     if err or not isinstance(data, dict):
         return {"error": err or "invalid OSV response"}
@@ -239,7 +312,7 @@ def fetch_osv(ecosystem: str, package: str, version: str | None) -> dict[str, An
         {
             "id": v.get("id"),
             "summary": v.get("summary"),
-            "severity": v.get("database_specific", {}).get("severity") or v.get("severity"),
+            "severity": (v.get("database_specific") or {}).get("severity") or v.get("severity"),
         }
         for v in vulns
     ]
@@ -259,41 +332,86 @@ def days_since(iso_ts: str | None) -> int | None:
         return None
 
 
+def resolve_license(registry: dict[str, Any], github: dict[str, Any] | None) -> str | None:
+    """Prefer a concrete SPDX license; never let GitHub 'NOASSERTION' shadow a valid registry license."""
+    gh_lic = (github or {}).get("license_spdx")
+    reg_lic = registry.get("license")
+    if gh_lic and gh_lic.upper() not in ("NOASSERTION", "NONE", "OTHER"):
+        return gh_lic
+    if reg_lic and str(reg_lic).upper() not in ("NOASSERTION", "NONE"):
+        return str(reg_lic)
+    return gh_lic or reg_lic
+
+
 def evaluate_hard_gates(
     registry: dict[str, Any], github: dict[str, Any] | None, osv: dict[str, Any]
 ) -> dict[str, Any]:
+    errors: list[str] = []
     failures: list[str] = []
     warnings: list[str] = []
 
+    if registry.get("error"):
+        errors.append(f"Registry lookup failed: {registry['error']}")
+    if osv.get("error"):
+        errors.append(f"OSV.dev vulnerability lookup failed: {osv['error']}")
+    if github and github.get("error"):
+        errors.append(f"GitHub repository check failed: {github['error']}")
+
     if registry.get("deprecated"):
-        failures.append(f"Package flagged deprecated/yanked: {registry.get('deprecation_message')}")
+        failures.append(f"Package flagged deprecated/yanked/relocated: {registry.get('deprecation_message')}")
+    if github and (github.get("archived") or github.get("disabled")):
+        failures.append(f"GitHub repository {github.get('repo')} is archived or disabled")
 
-    if github and github.get("archived"):
-        failures.append(f"GitHub repository {github.get('repo')} is archived (read-only)")
-
-    license_id = (github or {}).get("license_spdx") or registry.get("license")
-    if not license_id or license_id == "NOASSERTION":
-        warnings.append("License could not be automatically verified — run check_license.py manually")
-    elif license_id not in PERMISSIVE_ALLOWLIST:
-        failures.append(f"License '{license_id}' is not in the strict permissive allowlist")
+    license_expr = resolve_license(registry, github)
+    if not license_expr or str(license_expr).upper() in ("NOASSERTION", "NONE", "UNKNOWN"):
+        warnings.append("License could not be automatically verified — run check_license.py against LICENSE file")
+    else:
+        evaluator = load_license_evaluator()
+        if evaluator:
+            lic_res = evaluator(str(license_expr))
+            if lic_res["verdict"] != "ALLOWED":
+                failures.append(
+                    f"License '{license_expr}' rejected: {'; '.join(lic_res['rejected_reasons'])}"
+                )
+        else:
+            warnings.append(f"Could not load check_license.py to validate '{license_expr}'")
 
     vuln_count = osv.get("count", 0)
     if vuln_count > 0:
         failures.append(f"OSV.dev reported {vuln_count} vulnerability record(s) for this version")
+
+    # Slopsquatting / brand-new package warning
+    pkg_age = days_since(registry.get("created_at"))
+    if pkg_age is not None and pkg_age < 90:
+        warnings.append(f"Very new package (created {pkg_age} days ago < 90d) — verify against slopsquatting/typosquatting")
 
     release_age = days_since(registry.get("last_release"))
     if release_age is not None and release_age > 540:
         warnings.append(f"Last release was {release_age} days ago (> 18 months); verify maintenance status")
 
     if registry.get("install_hooks"):
-        warnings.append(f"Package defines install hooks {registry['install_hooks']}; inspect before installing")
+        warnings.append(f"Package defines install/lifecycle hooks {registry['install_hooks']}; inspect before installing")
 
-    verdict = "REJECT" if failures else ("REVIEW" if warnings else "PASS_HARD_GATES")
-    return {"verdict": verdict, "failures": failures, "warnings": warnings}
+    if failures:
+        verdict = "REJECT"
+    elif errors:
+        verdict = "ERROR"
+    elif warnings:
+        verdict = "REVIEW"
+    else:
+        verdict = "PASS_HARD_GATES"
+
+    return {
+        "verdict": verdict,
+        "resolved_license": license_expr,
+        "failures": failures,
+        "errors": errors,
+        "warnings": warnings,
+    }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit a candidate package for mission-critical adoption.")
+    parser = argparse.ArgumentParser(description="Audit a candidate package for mission-critical adoption (fail-closed).")
     parser.add_argument("--ecosystem", required=True, choices=["npm", "pypi", "crates", "go", "maven"])
     parser.add_argument("--package", required=True, help="Package name (use groupId:artifactId for maven)")
     parser.add_argument("--version", help="Specific version to check against OSV.dev (defaults to latest)")
@@ -330,24 +448,27 @@ def main() -> int:
     else:
         print(f"=== Package Audit: {args.ecosystem}:{args.package} ({target_version or 'unknown'}) ===")
         print(f"Hard-Gate Verdict : {gates['verdict']}")
-        if registry.get("error"):
-            print(f"Registry Error    : {registry['error']}")
-        else:
-            print(f"License           : {(github or {}).get('license_spdx') or registry.get('license') or 'UNKNOWN'}")
-            print(f"Last Release      : {registry.get('last_release') or 'UNKNOWN'}")
-            print(f"Deprecated        : {registry.get('deprecated')}")
+        print(f"License           : {gates['resolved_license'] or 'UNKNOWN'}")
+        print(f"Last Release      : {registry.get('last_release') or 'UNKNOWN'}")
+        print(f"Deprecated        : {registry.get('deprecated')}")
         if github and not github.get("error"):
             print(f"GitHub Repo       : {github['repo']} (archived={github['archived']}, stars={github['stars']}, pushed={github['pushed_at']})")
-        if osv.get("error"):
-            print(f"OSV Error         : {osv['error']}")
-        else:
-            print(f"OSV Vulns         : {osv.get('count', 0)}")
+        print(f"OSV Vulns         : {osv.get('count', 'ERROR')}")
         for fail in gates["failures"]:
-            print(f"  [FAIL] {fail}")
+            print(f"  [FAIL]  {fail}")
+        for err in gates["errors"]:
+            print(f"  [ERROR] {err}")
         for warn in gates["warnings"]:
-            print(f"  [WARN] {warn}")
+            print(f"  [WARN]  {warn}")
 
-    return 1 if gates["verdict"] == "REJECT" else 0
+    verdict = gates["verdict"]
+    if verdict == "REJECT":
+        return 1
+    if verdict == "ERROR":
+        return 3
+    if verdict == "REVIEW":
+        return 2
+    return 0
 
 
 if __name__ == "__main__":

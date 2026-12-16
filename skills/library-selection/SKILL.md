@@ -2,12 +2,13 @@
 name: library-selection
 description: >-
   Mission-critical library and package selection framework for AI agents.
-  Use whenever evaluating, comparing, recommending, or adding a third-party
-  library, package, SDK, or framework across Go, JavaScript/TypeScript, Python,
-  Rust, or Java. Enforces stdlib-first discipline, hard-gate disqualifiers
-  (permissive-only licensing, zero unpatched critical CVEs, active maintenance,
-  non-deprecated status), supply-chain security checks, and automated registry
-  auditing before approving any dependency.
+  Use BEFORE recommending, adding, or running install commands (npm install,
+  pnpm add, yarn add, pip install, uv add, poetry add, go get, cargo add, or
+  editing go.mod/package.json/pyproject.toml/Cargo.toml/pom.xml/build.gradle)
+  for any third-party library, package, SDK, or framework. Enforces
+  stdlib-first discipline, fail-closed hard-gate disqualifiers (permissive-only
+  licensing, zero unpatched CVEs, active maintenance, non-deprecated status,
+  production-grade maintainer trust), and automated registry auditing.
 ---
 
 # Mission-Critical Library Selection
@@ -43,20 +44,27 @@ Proceed to Step 2 only if an external package is clearly justified.
 
 ---
 
-## Step 2: Run the Automated Package Audit
+## Step 2: Run the Automated Package & Trust Audits
 
-Run the bundled zero-dependency audit script against each candidate package to
-collect live registry metadata, deprecation flags, GitHub repository health,
-and OSV.dev vulnerabilities:
+Run both bundled zero-dependency audit scripts (using `<skill-dir>` as the
+path where the skill is installed) to collect live registry metadata,
+deprecation flags, OSV.dev vulnerabilities, and maintainer trust tier:
 
 ```bash
-python3 scripts/audit_package.py --ecosystem <go|npm|pypi|crates|maven> --package <name> [--github owner/repo] [--json]
+python3 <library-selection-dir>/scripts/audit_package.py --ecosystem <go|npm|pypi|crates|maven> --package <name> [--github owner/repo] [--json]
+python3 <dependency-trust-dir>/scripts/check_trust.py --repo <owner/repo> [--json]
 ```
 
-If network access is unavailable in the current environment, fall back to the
-ecosystem-specific local inspection commands in
-[references/ecosystems.md](./references/ecosystems.md) and explicitly flag any
-unverified signals to the user.
+**Fail-Closed Rule (No Rationalization):**
+- Exit codes are unified: `0` = verified clean, `1` = `REJECT`, `2` = `REVIEW`,
+  `3` = `ERROR` (offline / API failure / 404).
+- If a script exits `3` (network unavailable, rate-limited, or package not
+  found), **do NOT treat the package as passing**. Fall back to local
+  ecosystem inspection in [references/ecosystems.md](./references/ecosystems.md),
+  explicitly mark unverified gates as `UNVERIFIED`, and require explicit user
+  sign-off before installing.
+- Never bypass these gates because a package is "small", "popular", or
+  "dev-only".
 
 ---
 
@@ -66,11 +74,11 @@ A candidate is **immediately REJECTED** if **any** of the following is true:
 
 | Gate | Disqualifier Condition |
 | :--- | :--- |
-| **License (Permissive Only)** | License is NOT a strict permissive OSI license (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `0BSD`, `Unlicense`). Auto-reject `GPL`, `AGPL`, `LGPL`, `MPL`, `SSPL`, `BSL`, `Elastic-2.0`, source-available, proprietary, or missing/unclear licenses. Verify via `../license-compliance/scripts/check_license.py`. |
-| **Deprecation / Archival** | Package is marked deprecated, yanked, retracted, or its source repository is archived / read-only. |
-| **Unpatched Critical/High CVEs** | Open, unpatched `CRITICAL` or `HIGH` CVEs in OSV/NVD with no fixed release or viable mitigation. |
-| **Abandonment** | No commits or releases for > 18 months **and** unaddressed security issues or incompatibility with current LTS runtimes (unless the library is explicitly declared feature-complete, zero-dependency, and stable). |
-| **Supply-Chain Red Flags** | Evidence of typosquatting, obfuscated install scripts (`postinstall` executing remote code), unverifiable source repository, or recent hostile maintainer takeover. |
+| **License (Permissive Only)** | License is NOT in the strict 12-license permissive allowlist (`MIT`, `MIT-0`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `BSD-3-Clause-Clear`, `ISC`, `0BSD`, `Unlicense`, `CC0-1.0`, `Zlib`, `BSL-1.0` Boost Software License). Auto-reject `GPL`, `AGPL`, `LGPL`, `MPL`, `SSPL`, `BUSL-1.1` (Business Source License), `Elastic-2.0`, `Commons-Clause`, source-available, proprietary, or missing/unclear licenses. Verify via `../license-compliance/scripts/check_license.py`. |
+| **Deprecation / Archival** | Package is marked deprecated, yanked, retracted, relocated, or its source repository is archived / read-only. |
+| **Hobby / Unmaintained** | `check_trust.py` classifies repository as `HOBBY_OR_UNMAINTAINED` (weekend burst + silence, single-author personal repo with no CI/tests, or archived). |
+| **Unpatched Vulnerabilities** | Open, unpatched CVEs in OSV/NVD for the target version with no fixed release or verified non-reachability. |
+| **Supply-Chain Red Flags** | Evidence of typosquatting or slopsquatting (brand-new < 90d package or AI-hallucinated name), suspicious install/build hooks (`preinstall`/`postinstall`/`prepare`, opaque `build.rs`, native `.node`/`.so`/`.wasm` blobs), `--extra-index-url` dependency confusion, or hostile maintainer takeover. |
 
 Never override a hard-gate failure silently. If a user insists on a rejected
 package, document the exact risk and require explicit written sign-off.

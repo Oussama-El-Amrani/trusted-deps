@@ -19,7 +19,7 @@ go list -u -m -f '{{if not .Indirect}}{{.}}{{end}}' all
 go mod verify
 
 # Strict permissive-only license audit
-go-licenses check ./... --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,0BSD,Unlicense,Zlib,BSL-1.0
+go-licenses check ./... --allowed_licenses=MIT,MIT-0,Apache-2.0,BSD-2-Clause,BSD-3-Clause,BSD-3-Clause-Clear,ISC,0BSD,Unlicense,CC0-1.0,Zlib,BSL-1.0
 ```
 
 ## JavaScript / TypeScript (npm / pnpm / yarn)
@@ -42,7 +42,7 @@ npm ls --all
 
 # Strict permissive-only license audit
 npx license-checker-rseidelsohn --production \
-  --onlyAllow "MIT;MIT-0;Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;Unlicense;CC0-1.0;Zlib"
+  --onlyAllow "MIT;MIT-0;Apache-2.0;BSD-2-Clause;BSD-3-Clause;BSD-3-Clause-Clear;ISC;0BSD;Unlicense;CC0-1.0;Zlib;BSL-1.0"
 ```
 
 ## Python (PyPI / uv / Poetry / pip)

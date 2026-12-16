@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Zero-dependency deprecation, archival, and maintenance staleness checker.
+"""Zero-dependency deprecation, archival, EOL, and maintenance staleness checker (Fail-Closed).
 
 Exit codes:
   0 = HEALTHY
   1 = DEPRECATED or CRITICAL_EOL
   2 = STALE_REVIEW (manual check required)
+  3 = ERROR (network/API failure or package not found — fail-closed)
 """
 
 from __future__ import annotations
@@ -18,29 +19,74 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from typing import Any
 
 USER_AGENT = "safedep-deprecation-audit/1.0"
 
+OSV_ECOSYSTEM_MAP = {
+    "npm": "npm",
+    "pypi": "PyPI",
+    "crates": "crates.io",
+    "go": "Go",
+    "maven": "Maven",
+}
 
-def http_json(url: str, *, headers: dict[str, str] | None = None, timeout: int = 15) -> tuple[Any | None, str | None]:
-    req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+
+def go_proxy_escape(module_path: str) -> str:
+    return re.sub(r"[A-Z]", lambda m: "!" + m.group(0).lower(), module_path)
+
+
+def http_fetch(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+) -> tuple[str | None, str | None]:
+    req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, headers=req_headers)
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace")), None
+            return resp.read().decode("utf-8", errors="replace"), None
     except urllib.error.HTTPError as exc:
         return None, f"HTTP {exc.code}: {exc.reason}"
     except Exception as exc:  # noqa: BLE001
         return None, str(exc)
 
 
+def http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+) -> tuple[Any | None, str | None]:
+    hdrs = {"Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    raw, err = http_fetch(url, method=method, payload=payload, headers=hdrs, timeout=timeout)
+    if err or raw is None:
+        return None, err
+    try:
+        return json.loads(raw), None
+    except json.JSONDecodeError as exc:
+        return None, f"Invalid JSON: {exc}"
+
+
 def extract_github_repo(url: str | None) -> str | None:
     if not url:
         return None
-    match = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/|$)", url)
+    cleaned = re.split(r"[#?]", url.strip(), maxsplit=1)[0]
+    match = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/|$)", cleaned)
     return match.group(1) if match else None
 
 
@@ -97,17 +143,19 @@ def inspect_registry(ecosystem: str, package: str) -> dict[str, Any]:
             return {"error": err or "invalid crates.io response"}
         crate = data.get("crate") or {}
         versions = data.get("versions") or []
-        latest = versions[0] if versions else {}
+        target_ver = crate.get("max_stable_version") or crate.get("newest_version")
+        matched = next((v for v in versions if v.get("num") == target_ver), versions[0] if versions else {})
         return {
-            "latest_version": crate.get("max_stable_version") or crate.get("newest_version"),
-            "deprecated": bool(latest.get("yanked")),
-            "reason": "Latest crate version is yanked" if latest.get("yanked") else None,
-            "last_release": latest.get("updated_at") or crate.get("updated_at"),
+            "latest_version": target_ver,
+            "deprecated": bool(matched.get("yanked")),
+            "reason": "Latest crate version is yanked" if matched.get("yanked") else None,
+            "last_release": matched.get("created_at") or crate.get("updated_at"),
             "repository_url": crate.get("repository"),
         }
 
     if ecosystem == "go":
-        data, err = http_json(f"https://proxy.golang.org/{urllib.parse.quote(package, safe='/')}/@latest")
+        escaped = go_proxy_escape(package)
+        data, err = http_json(f"https://proxy.golang.org/{urllib.parse.quote(escaped, safe='/!')}/@latest")
         if err or not isinstance(data, dict):
             return {"error": err or "invalid Go proxy response"}
         return {
@@ -129,18 +177,38 @@ def inspect_registry(ecosystem: str, package: str) -> dict[str, Any]:
         docs = (data.get("response") or {}).get("docs") or []
         if not docs:
             return {"error": f"Artifact {package} not found"}
+        version = docs[0].get("latestVersion")
         ts = docs[0].get("timestamp")
         last_release = (
             dt.datetime.fromtimestamp(ts / 1000, tz=dt.timezone.utc).isoformat()
             if isinstance(ts, (int, float))
             else None
         )
+        relocated_to = None
+        repo_url = None
+        if version:
+            pom_url = f"https://repo1.maven.org/maven2/{g.replace('.', '/')}/{a}/{version}/{a}-{version}.pom"
+            pom_raw, pom_err = http_fetch(pom_url)
+            if pom_raw and not pom_err:
+                try:
+                    root = ET.fromstring(pom_raw)
+                    ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
+                    reloc = root.find(f".//{ns}distributionManagement/{ns}relocation")
+                    if reloc is not None:
+                        rg = (reloc.findtext(f"{ns}groupId") or g).strip()
+                        ra = (reloc.findtext(f"{ns}artifactId") or a).strip()
+                        relocated_to = f"{rg}:{ra}"
+                    scm_url = root.findtext(f".//{ns}scm/{ns}url")
+                    if scm_url:
+                        repo_url = scm_url.strip()
+                except ET.ParseError:
+                    pass
         return {
-            "latest_version": docs[0].get("latestVersion"),
-            "deprecated": False,
-            "reason": None,
+            "latest_version": version,
+            "deprecated": bool(relocated_to),
+            "reason": f"Maven artifact relocated to {relocated_to}" if relocated_to else None,
             "last_release": last_release,
-            "repository_url": None,
+            "repository_url": repo_url,
         }
 
     return {"error": f"Unsupported ecosystem: {ecosystem}"}
@@ -161,32 +229,69 @@ def inspect_github(repo: str) -> dict[str, Any]:
     }
 
 
-def classify(registry: dict[str, Any], github: dict[str, Any] | None, stale_days: int) -> tuple[str, list[str]]:
-    findings: list[str] = []
+def inspect_osv(ecosystem: str, package: str, version: str | None) -> dict[str, Any]:
+    osv_eco = OSV_ECOSYSTEM_MAP.get(ecosystem)
+    if not osv_eco or not version:
+        return {"error": "Cannot query OSV without resolved version"}
+    ver = version.lstrip("v") if ecosystem == "go" else version
+    data, err = http_json(
+        "https://api.osv.dev/v1/query",
+        method="POST",
+        payload={"package": {"name": package, "ecosystem": osv_eco}, "version": ver},
+    )
+    if err or not isinstance(data, dict):
+        return {"error": err or "invalid OSV response"}
+    vulns = data.get("vulns") or []
+    return {"count": len(vulns), "ids": [v.get("id") for v in vulns[:5]]}
+
+
+def classify(
+    registry: dict[str, Any],
+    github: dict[str, Any] | None,
+    osv: dict[str, Any],
+    stale_days: int,
+) -> tuple[str, list[str]]:
+    errors: list[str] = []
+    if registry.get("error"):
+        errors.append(f"Registry lookup failed: {registry['error']}")
+    if github and github.get("error"):
+        errors.append(f"GitHub lookup failed: {github['error']}")
+    if osv.get("error"):
+        errors.append(f"OSV lookup failed: {osv['error']}")
+
+    dep_findings: list[str] = []
     if registry.get("deprecated"):
-        findings.append(f"Registry deprecation flag set: {registry.get('reason')}")
+        dep_findings.append(f"Registry deprecation flag set: {registry.get('reason')}")
     if github and github.get("archived"):
-        findings.append(f"GitHub repository {github.get('repo')} is archived (read-only)")
+        dep_findings.append(f"GitHub repository {github.get('repo')} is archived (read-only)")
     if github and github.get("disabled"):
-        findings.append(f"GitHub repository {github.get('repo')} is disabled")
+        dep_findings.append(f"GitHub repository {github.get('repo')} is disabled")
 
-    if findings:
-        return "DEPRECATED", findings
+    vuln_count = osv.get("count", 0)
+    if dep_findings:
+        if vuln_count > 0:
+            dep_findings.append(f"Open OSV vulnerabilities ({vuln_count}): {', '.join(osv.get('ids') or [])}")
+            return "CRITICAL_EOL", dep_findings
+        return "DEPRECATED", dep_findings
 
+    if errors:
+        return "ERROR", errors
+
+    stale_findings: list[str] = []
     release_age = days_since(registry.get("last_release"))
     push_age = days_since((github or {}).get("pushed_at"))
     if release_age is not None and release_age > stale_days:
-        findings.append(f"Last release was {release_age} days ago (threshold: {stale_days} days)")
+        stale_findings.append(f"Last release was {release_age} days ago (threshold: {stale_days} days)")
     if push_age is not None and push_age > stale_days:
-        findings.append(f"Last GitHub push was {push_age} days ago (threshold: {stale_days} days)")
+        stale_findings.append(f"Last GitHub push was {push_age} days ago (threshold: {stale_days} days)")
 
-    if findings:
-        return "STALE_REVIEW", findings
+    if stale_findings:
+        return "STALE_REVIEW", stale_findings
     return "HEALTHY", ["No explicit deprecation, archival, or staleness flags detected"]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check a package for deprecation, archival, and staleness.")
+    parser = argparse.ArgumentParser(description="Check a package for deprecation, archival, EOL, and staleness (fail-closed).")
     parser.add_argument("--ecosystem", required=True, choices=["npm", "pypi", "crates", "go", "maven"])
     parser.add_argument("--package", required=True)
     parser.add_argument("--github", help="Optional GitHub repo override (owner/repo)")
@@ -197,7 +302,8 @@ def main() -> int:
     registry = inspect_registry(args.ecosystem, args.package)
     gh_repo = args.github or extract_github_repo(registry.get("repository_url"))
     github = inspect_github(gh_repo) if gh_repo else None
-    status, findings = classify(registry, github, args.stale_days)
+    osv = inspect_osv(args.ecosystem, args.package, registry.get("latest_version"))
+    status, findings = classify(registry, github, osv, args.stale_days)
 
     report = {
         "ecosystem": args.ecosystem,
@@ -206,6 +312,7 @@ def main() -> int:
         "findings": findings,
         "registry": registry,
         "github": github,
+        "osv": osv,
     }
 
     if args.as_json:
@@ -224,6 +331,8 @@ def main() -> int:
         return 1
     if status == "STALE_REVIEW":
         return 2
+    if status == "ERROR":
+        return 3
     return 0
 
 

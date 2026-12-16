@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""Zero-dependency multi-ecosystem existing-dependency repository auditor.
+"""Zero-dependency multi-ecosystem existing-dependency repository auditor (Fail-Closed).
 
-Auto-discovers manifests (go.mod, package.json, requirements*.txt,
-pyproject.toml, Cargo.toml, pom.xml), checks lockfile & pinning hygiene,
-dev-in-prod leaks, overlapping libraries, known legacy packages, and
-(optionally with --online) queries OSV.dev batch API for CVEs.
+Auto-discovers manifests:
+  - go.mod
+  - package.json
+  - requirements*.txt
+  - pyproject.toml (PEP 621 & Poetry)
+  - Cargo.toml (including workspace & target deps via stdlib tomllib)
+  - pom.xml (direct dependencies with <properties> resolution)
+  - build.gradle / build.gradle.kts
+
+Checks lockfile & pinning hygiene, mutable git refs, dependency confusion
+(--extra-index-url), dev-in-prod leaks, overlapping libraries, known legacy
+packages, and (with --online) chunked OSV.dev batch CVE lookup.
 
 Exit codes:
-  0 = No P0/P1 findings
+  0 = No P0/P1 findings and no scan errors
   1 = One or more P0 or P1 findings detected
+  3 = Scan/API error (fail-closed, e.g., --online OSV failure)
 """
 
 from __future__ import annotations
@@ -18,13 +27,18 @@ import json
 import os
 import re
 import sys
-import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+try:
+    import tomllib  # Python 3.11+ stdlib
+except ImportError:  # pragma: no cover
+    tomllib = None  # type: ignore[assignment]
+
 USER_AGENT = "safedep-dependency-audit/1.0"
+OSV_BATCH_CHUNK_SIZE = 500
 
 SKIP_DIRS = {
     ".git",
@@ -132,6 +146,8 @@ OSV_ECOSYSTEM_MAP = {
     "maven": "Maven",
 }
 
+IMMUTABLE_GIT_REF_RE = re.compile(r"^([0-9a-fA-F]{40}|v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?)$")
+
 
 def add_finding(
     findings: list[dict[str, Any]],
@@ -155,13 +171,22 @@ def add_finding(
 
 
 def extract_exact_version(raw: str) -> str | None:
-    cleaned = raw.strip()
+    cleaned = raw.strip().rstrip("\\").strip()
     if re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?", cleaned):
         return cleaned
     if cleaned.startswith("=="):
-        ver = cleaned[2:].strip().split(";")[0].strip()
+        ver = cleaned[2:].strip().split(";")[0].strip().rstrip("\\").strip()
         return ver if ver else None
     return None
+
+
+def is_git_ref_pinned(spec: str) -> bool:
+    for sep in ("#", "@"):
+        if sep in spec:
+            ref = spec.rsplit(sep, 1)[-1].strip()
+            if IMMUTABLE_GIT_REF_RE.fullmatch(ref):
+                return True
+    return False
 
 
 def check_pinning(
@@ -175,14 +200,29 @@ def check_pinning(
     if "http://" in s.lower():
         add_finding(findings, "P0", "supply-chain", ecosystem, manifest, pkg, f"Insecure http:// dependency reference: '{s}'")
         return
-    if s in ("*", "latest", "LATEST", "RELEASE", "x", "X", ""):
+    if s in ("*", "latest", "LATEST", "RELEASE", "x", "X", "", "unpinned") or s.endswith("+"):
         add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Unpinned floating version '{s or '(none)'}'")
-    elif any(s.startswith(p) for p in ("git+", "git://", "github:")) and "#" not in s:
-        add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Mutable git dependency without pinned tag/SHA: '{s}'")
-    elif s.endswith("-SNAPSHOT"):
-        add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Mutable Maven SNAPSHOT version: '{s}'")
-    elif ecosystem == "pypi" and (s.startswith(">=") or s == "unpinned") and "<" not in s and "==" not in s:
-        add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Unbounded Python version constraint '{s}' — pin exact version + lockfile")
+        return
+    if any(s.startswith(p) for p in ("git+", "git://", "github:")):
+        if not is_git_ref_pinned(s):
+            add_finding(
+                findings,
+                "P1",
+                "pinning",
+                ecosystem,
+                manifest,
+                pkg,
+                f"Mutable git dependency (must pin 40-char commit SHA or SemVer tag): '{s}'",
+            )
+        return
+    if s.startswith(("file:", "link:")):
+        add_finding(findings, "P2", "supply-chain", ecosystem, manifest, pkg, f"Local path dependency '{s}' — verify reproducibility & SBOM tracking")
+        return
+    if s.endswith("-SNAPSHOT"):
+        add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Mutable Maven/Gradle SNAPSHOT version: '{s}'")
+        return
+    if s.startswith(">=") and "<" not in s and "==" not in s:
+        add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Unbounded '>=' version constraint '{s}' — pin exact version + lockfile")
 
 
 def check_common_issues(
@@ -192,22 +232,11 @@ def check_common_issues(
     prod_deps: dict[str, str],
 ) -> None:
     prod_names = set(prod_deps.keys())
-    # Dev-in-prod leak
     for pkg in sorted(prod_names & DEV_IN_PROD_PACKAGES.get(ecosystem, set())):
-        add_finding(
-            findings,
-            "P2",
-            "dev-in-prod",
-            ecosystem,
-            manifest,
-            pkg,
-            "Dev/test package declared in production dependencies",
-        )
-    # Known deprecated/legacy packages
+        add_finding(findings, "P2", "dev-in-prod", ecosystem, manifest, pkg, "Dev/test package declared in production dependencies")
     for pkg, reason in KNOWN_DEPRECATED.get(ecosystem, {}).items():
         if pkg in prod_names:
             add_finding(findings, "P1", "deprecation", ecosystem, manifest, pkg, reason)
-    # Overlapping libraries
     for group_name, members in OVERLAP_GROUPS.get(ecosystem, {}).items():
         found = sorted(prod_names & members)
         if len(found) >= 2:
@@ -226,17 +255,26 @@ def scan_go_mod(path: Path, rel: str, findings: list[dict[str, Any]], osv_target
     text = path.read_text(encoding="utf-8", errors="replace")
     prod_deps: dict[str, str] = {}
     in_require = False
+    in_replace = False
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("require ("):
             in_require = True
             continue
-        if in_require and stripped == ")":
+        if stripped.startswith("replace ("):
+            in_replace = True
+            continue
+        if stripped == ")":
             in_require = False
+            in_replace = False
             continue
-        if stripped.startswith("replace ") and ("=>" in stripped):
-            add_finding(findings, "P2", "supply-chain", "go", rel, stripped, "go.mod replace directive present — verify upstream security tracking")
+        if in_replace and stripped and not stripped.startswith("//") and "=>" in stripped:
+            add_finding(findings, "P2", "supply-chain", "go", rel, stripped, "go.mod replace directive — verify upstream security tracking")
             continue
+        if stripped.startswith("replace ") and "=>" in stripped:
+            add_finding(findings, "P2", "supply-chain", "go", rel, stripped, "go.mod replace directive — verify upstream security tracking")
+            continue
+
         match = None
         if in_require and stripped and not stripped.startswith("//"):
             match = re.match(r"^(\S+)\s+(\S+)(.*)$", stripped)
@@ -244,9 +282,10 @@ def scan_go_mod(path: Path, rel: str, findings: list[dict[str, Any]], osv_target
             match = re.match(r"^require\s+(\S+)\s+(\S+)(.*)$", stripped)
         if match:
             mod, ver, rest = match.group(1), match.group(2), match.group(3)
+            # Include both direct and indirect Go deps in OSV batch CVE scan
+            osv_targets.append({"ecosystem": "go", "package": mod, "version": ver.lstrip("v"), "manifest": rel})
             if "// indirect" not in rest:
                 prod_deps[mod] = ver
-                osv_targets.append({"ecosystem": "go", "package": mod, "version": ver.lstrip("v"), "manifest": rel})
 
     if prod_deps and not (path.parent / "go.sum").exists():
         add_finding(findings, "P1", "lockfile", "go", rel, "go.sum", "Missing go.sum checksum file for Go module")
@@ -283,11 +322,37 @@ def scan_package_json(path: Path, rel: str, findings: list[dict[str, Any]], osv_
 
 
 def scan_requirements_txt(path: Path, rel: str, findings: list[dict[str, Any]], osv_targets: list[dict[str, str]]) -> dict[str, Any]:
+    raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    # Join backslash-continued lines (e.g., pip-compile --generate-hashes)
+    joined_lines: list[str] = []
+    buf = ""
+    for rl in raw_lines:
+        stripped = rl.split("#", 1)[0].strip()
+        if stripped.endswith("\\"):
+            buf += stripped[:-1] + " "
+        else:
+            joined_lines.append((buf + stripped).strip())
+            buf = ""
+    if buf:
+        joined_lines.append(buf.strip())
+
     prod_deps: dict[str, str] = {}
     has_hashes = False
-    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if not line or line.startswith(("-r", "--requirement", "-c", "--constraint", "-i", "--index-url", "--extra-index-url")):
+    for line in joined_lines:
+        if not line:
+            continue
+        if line.startswith("--extra-index-url"):
+            add_finding(
+                findings,
+                "P1",
+                "supply-chain",
+                "pypi",
+                rel,
+                line,
+                "Python --extra-index-url creates dependency-confusion risk — use a single controlled index",
+            )
+            continue
+        if line.startswith(("-r", "--requirement", "-c", "--constraint", "-i", "--index-url")):
             continue
         if "--hash=" in line:
             has_hashes = True
@@ -313,26 +378,92 @@ def scan_requirements_txt(path: Path, rel: str, findings: list[dict[str, Any]], 
     return {"ecosystem": "pypi", "manifest": rel, "direct_prod_count": len(prod_deps)}
 
 
-def scan_cargo_toml(path: Path, rel: str, findings: list[dict[str, Any]], osv_targets: list[dict[str, str]]) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8", errors="replace")
+def scan_pyproject_toml(path: Path, rel: str, findings: list[dict[str, Any]], osv_targets: list[dict[str, str]]) -> dict[str, Any]:
     prod_deps: dict[str, str] = {}
-    in_deps = False
-    for raw_line in text.splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        if line.startswith("["):
-            in_deps = line == "[dependencies]"
-            continue
-        if in_deps and "=" in line:
-            name, rhs = [p.strip() for p in line.split("=", 1)]
-            ver_match = re.search(r'"([^"]+)"', rhs)
-            spec = ver_match.group(1) if ver_match else rhs
-            prod_deps[name] = spec
-            check_pinning(findings, "crates", rel, name, spec)
-            exact = extract_exact_version(spec.lstrip("^~="))
+    if tomllib is None:
+        add_finding(findings, "P2", "manifest", "pypi", rel, "pyproject.toml", "Python < 3.11 without tomllib — inspect pyproject.toml manually")
+        return {"ecosystem": "pypi", "manifest": rel, "direct_prod_count": 0}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception as exc:  # noqa: BLE001
+        add_finding(findings, "P1", "manifest", "pypi", rel, "pyproject.toml", f"Invalid TOML: {exc}")
+        return {"ecosystem": "pypi", "manifest": rel, "direct_prod_count": 0}
+
+    # PEP 621 [project].dependencies
+    for entry in (data.get("project") or {}).get("dependencies") or []:
+        m = re.match(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(.*)$", str(entry).strip())
+        if m:
+            pkg, spec = m.group(1).lower(), m.group(2).strip() or "unpinned"
+            prod_deps[pkg] = spec
+            check_pinning(findings, "pypi", rel, pkg, spec)
+            exact = extract_exact_version(spec)
             if exact:
-                osv_targets.append({"ecosystem": "crates", "package": name, "version": exact, "manifest": rel})
+                osv_targets.append({"ecosystem": "pypi", "package": pkg, "version": exact, "manifest": rel})
+
+    # Poetry [tool.poetry.dependencies]
+    poetry_deps = ((data.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
+    for pkg_raw, val in poetry_deps.items():
+        if pkg_raw.lower() == "python":
+            continue
+        pkg = pkg_raw.lower()
+        spec = val if isinstance(val, str) else (val.get("version") or val.get("git") or "unpinned" if isinstance(val, dict) else "unpinned")
+        prod_deps[pkg] = str(spec)
+        check_pinning(findings, "pypi", rel, pkg, str(spec))
+        exact = extract_exact_version(str(spec).lstrip("^~"))
+        if exact:
+            osv_targets.append({"ecosystem": "pypi", "package": pkg, "version": exact, "manifest": rel})
+
+    lockfiles = ("uv.lock", "poetry.lock", "Pipfile.lock", "pdm.lock")
+    if prod_deps and not any((path.parent / lf).exists() for lf in lockfiles):
+        add_finding(findings, "P1", "lockfile", "pypi", rel, "lockfile", "No Python lockfile (uv.lock / poetry.lock / pdm.lock) found for pyproject.toml")
+
+    check_common_issues(findings, "pypi", rel, prod_deps)
+    return {"ecosystem": "pypi", "manifest": rel, "direct_prod_count": len(prod_deps)}
+
+
+def scan_cargo_toml(path: Path, rel: str, findings: list[dict[str, Any]], osv_targets: list[dict[str, str]]) -> dict[str, Any]:
+    prod_deps: dict[str, str] = {}
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
+
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(raw_text)
+        except Exception as exc:  # noqa: BLE001
+            add_finding(findings, "P1", "manifest", "crates", rel, "Cargo.toml", f"Invalid TOML: {exc}")
+            return {"ecosystem": "crates", "manifest": rel, "direct_prod_count": 0}
+
+        dep_tables: list[dict[str, Any]] = []
+        if isinstance(data.get("dependencies"), dict):
+            dep_tables.append(data["dependencies"])
+        if isinstance((data.get("workspace") or {}).get("dependencies"), dict):
+            dep_tables.append(data["workspace"]["dependencies"])
+        for target_cfg in (data.get("target") or {}).values():
+            if isinstance(target_cfg, dict) and isinstance(target_cfg.get("dependencies"), dict):
+                dep_tables.append(target_cfg["dependencies"])
+
+        for table in dep_tables:
+            for name, cfg in table.items():
+                if isinstance(cfg, str):
+                    spec = cfg
+                elif isinstance(cfg, dict):
+                    if "git" in cfg:
+                        git_url = str(cfg["git"])
+                        ref = cfg.get("rev") or cfg.get("tag") or cfg.get("branch") or ""
+                        spec = f"git+{git_url}" + (f"#{ref}" if ref else "")
+                    elif "path" in cfg and "version" not in cfg:
+                        spec = f"file:{cfg['path']}"
+                    else:
+                        spec = str(cfg.get("version") or "")
+                else:
+                    spec = ""
+                prod_deps[name] = spec
+                if spec:
+                    check_pinning(findings, "crates", rel, name, spec)
+                    exact = extract_exact_version(spec.lstrip("^~="))
+                    if exact:
+                        osv_targets.append({"ecosystem": "crates", "package": name, "version": exact, "manifest": rel})
+    else:
+        add_finding(findings, "P2", "manifest", "crates", rel, "Cargo.toml", "Python < 3.11 without tomllib — inspect Cargo.toml manually")
 
     if prod_deps and not (path.parent / "Cargo.lock").exists():
         add_finding(findings, "P2", "lockfile", "crates", rel, "Cargo.lock", "Cargo.lock not present (required for binaries/services; optional for libraries)")
@@ -349,24 +480,56 @@ def scan_pom_xml(path: Path, rel: str, findings: list[dict[str, Any]], osv_targe
         add_finding(findings, "P1", "manifest", "maven", rel, "pom.xml", f"Invalid XML: {exc}")
         return {"ecosystem": "maven", "manifest": rel, "direct_prod_count": 0}
 
-    ns = ""
-    if root.tag.startswith("{"):
-        ns = root.tag.split("}")[0] + "}"
+    ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
+    props: dict[str, str] = {}
+    props_el = root.find(f"{ns}properties")
+    if props_el is not None:
+        for child in props_el:
+            key = child.tag[len(ns):] if child.tag.startswith(ns) else child.tag
+            if child.text:
+                props[key] = child.text.strip()
 
-    for dep in root.findall(f".//{ns}dependencies/{ns}dependency"):
-        scope = (dep.findtext(f"{ns}scope") or "compile").strip()
-        if scope == "test":
-            continue
-        g = (dep.findtext(f"{ns}groupId") or "").strip()
-        a = (dep.findtext(f"{ns}artifactId") or "").strip()
-        v = (dep.findtext(f"{ns}version") or "").strip()
-        if not g or not a:
-            continue
-        coord = f"{g}:{a}"
-        prod_deps[coord] = v or "managed"
-        if v and not v.startswith("${"):
-            check_pinning(findings, "maven", rel, coord, v)
-            osv_targets.append({"ecosystem": "maven", "package": coord, "version": v, "manifest": rel})
+    # Only scan direct <project>/<dependencies>, NOT <dependencyManagement>
+    deps_el = root.find(f"{ns}dependencies")
+    if deps_el is not None:
+        for dep in deps_el.findall(f"{ns}dependency"):
+            scope = (dep.findtext(f"{ns}scope") or "compile").strip()
+            if scope == "test":
+                continue
+            g = (dep.findtext(f"{ns}groupId") or "").strip()
+            a = (dep.findtext(f"{ns}artifactId") or "").strip()
+            v = (dep.findtext(f"{ns}version") or "").strip()
+            if v.startswith("${") and v.endswith("}"):
+                v = props.get(v[2:-1], v)
+            if not g or not a:
+                continue
+            coord = f"{g}:{a}"
+            prod_deps[coord] = v or "managed"
+            if v and not v.startswith("${"):
+                check_pinning(findings, "maven", rel, coord, v)
+                osv_targets.append({"ecosystem": "maven", "package": coord, "version": v, "manifest": rel})
+
+    return {"ecosystem": "maven", "manifest": rel, "direct_prod_count": len(prod_deps)}
+
+
+def scan_gradle(path: Path, rel: str, findings: list[dict[str, Any]], osv_targets: list[dict[str, str]]) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    prod_deps: dict[str, str] = {}
+    if "http://" in text.lower():
+        add_finding(findings, "P0", "supply-chain", "maven", rel, "repositories", "Insecure http:// URL detected in Gradle build file")
+    pattern = re.compile(
+        r"""\b(?:implementation|api|runtimeOnly|compileOnly)\s*\(?\s*['"]([^'":]+:[^'":]+:[^'"]+)['"]\s*\)?"""
+    )
+    for m in pattern.finditer(text):
+        parts = m.group(1).split(":")
+        if len(parts) >= 3:
+            coord = f"{parts[0]}:{parts[1]}"
+            ver = parts[2].strip()
+            prod_deps[coord] = ver
+            if not ver.startswith("$"):
+                check_pinning(findings, "maven", rel, coord, ver)
+                if not ver.endswith("+") and not ver.endswith("-SNAPSHOT"):
+                    osv_targets.append({"ecosystem": "maven", "package": coord, "version": ver, "manifest": rel})
 
     return {"ecosystem": "maven", "manifest": rel, "direct_prod_count": len(prod_deps)}
 
@@ -374,42 +537,51 @@ def scan_pom_xml(path: Path, rel: str, findings: list[dict[str, Any]], osv_targe
 def query_osv_batch(targets: list[dict[str, str]], findings: list[dict[str, Any]]) -> dict[str, Any]:
     if not targets:
         return {"queried": 0, "vulnerable": 0}
-    queries = [
-        {
-            "version": t["version"],
-            "package": {"name": t["package"], "ecosystem": OSV_ECOSYSTEM_MAP[t["ecosystem"]]},
-        }
-        for t in targets
-    ]
-    req = urllib.request.Request(
-        "https://api.osv.dev/v1/querybatch",
-        data=json.dumps({"queries": queries}).encode("utf-8"),
-        headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception as exc:  # noqa: BLE001
-        return {"queried": len(targets), "error": str(exc)}
-
-    results = data.get("results") or []
     vuln_packages = 0
-    for target, res in zip(targets, results):
-        vulns = res.get("vulns") or []
-        if vulns:
-            vuln_packages += 1
-            ids = ", ".join(v.get("id", "UNKNOWN") for v in vulns[:5])
-            add_finding(
-                findings,
-                "P0",
-                "cve",
-                target["ecosystem"],
-                target["manifest"],
-                f"{target['package']}@{target['version']}",
-                f"OSV.dev reported {len(vulns)} vulnerability record(s): {ids}",
-            )
-    return {"queried": len(targets), "vulnerable": vuln_packages}
+    errors: list[str] = []
+
+    for i in range(0, len(targets), OSV_BATCH_CHUNK_SIZE):
+        chunk = targets[i : i + OSV_BATCH_CHUNK_SIZE]
+        queries = [
+            {
+                "version": t["version"],
+                "package": {"name": t["package"], "ecosystem": OSV_ECOSYSTEM_MAP[t["ecosystem"]]},
+            }
+            for t in chunk
+        ]
+        req = urllib.request.Request(
+            "https://api.osv.dev/v1/querybatch",
+            data=json.dumps({"queries": queries}).encode("utf-8"),
+            headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"Chunk {i // OSV_BATCH_CHUNK_SIZE + 1}: {exc}")
+            continue
+
+        results = data.get("results") or []
+        for target, res in zip(chunk, results):
+            vulns = res.get("vulns") or []
+            if vulns:
+                vuln_packages += 1
+                ids = ", ".join(v.get("id", "UNKNOWN") for v in vulns[:5])
+                add_finding(
+                    findings,
+                    "P0",
+                    "cve",
+                    target["ecosystem"],
+                    target["manifest"],
+                    f"{target['package']}@{target['version']}",
+                    f"OSV.dev reported {len(vulns)} vulnerability record(s): {ids}",
+                )
+
+    summary: dict[str, Any] = {"queried": len(targets), "vulnerable": vuln_packages}
+    if errors:
+        summary["errors"] = errors
+    return summary
 
 
 def discover_and_scan(root: Path, online: bool) -> dict[str, Any]:
@@ -429,24 +601,36 @@ def discover_and_scan(root: Path, online: bool) -> dict[str, Any]:
                 manifests.append(scan_package_json(fpath, rel, findings, osv_targets))
             elif re.fullmatch(r"requirements.*\.txt", fname):
                 manifests.append(scan_requirements_txt(fpath, rel, findings, osv_targets))
+            elif fname == "pyproject.toml":
+                manifests.append(scan_pyproject_toml(fpath, rel, findings, osv_targets))
             elif fname == "Cargo.toml":
                 manifests.append(scan_cargo_toml(fpath, rel, findings, osv_targets))
             elif fname == "pom.xml":
                 manifests.append(scan_pom_xml(fpath, rel, findings, osv_targets))
+            elif fname in ("build.gradle", "build.gradle.kts"):
+                manifests.append(scan_gradle(fpath, rel, findings, osv_targets))
 
-    osv_summary = query_osv_batch(osv_targets, findings) if online else {"skipped": True, "reason": "Run with --online for OSV.dev batch CVE lookup"}
+    osv_summary = (
+        query_osv_batch(osv_targets, findings)
+        if online
+        else {"skipped": True, "reason": "Run with --online for OSV.dev batch CVE lookup"}
+    )
 
     counts = {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
     for f in findings:
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
 
-    posture = "HEALTHY"
+    scan_errors = osv_summary.get("errors") or []
     if counts["P0"] > 0:
         posture = "CRITICAL"
+    elif scan_errors:
+        posture = "ERROR"
     elif counts["P1"] > 0:
         posture = "HIGH"
     elif counts["P2"] > 0:
         posture = "MODERATE"
+    else:
+        posture = "HEALTHY"
 
     return {
         "repository": str(root.resolve()),
@@ -454,12 +638,13 @@ def discover_and_scan(root: Path, online: bool) -> dict[str, Any]:
         "manifests_audited": manifests,
         "severity_counts": counts,
         "osv_batch": osv_summary,
+        "scan_errors": scan_errors,
         "findings": sorted(findings, key=lambda x: (x["severity"], x["manifest"], x["package"])),
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit existing repository dependencies across ecosystems.")
+    parser = argparse.ArgumentParser(description="Audit existing repository dependencies across ecosystems (fail-closed).")
     parser.add_argument("--path", default=".", help="Repository root path to audit (default: .)")
     parser.add_argument("--online", action="store_true", help="Query OSV.dev batch API for CVEs on pinned dependencies")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON report")
@@ -468,7 +653,7 @@ def main() -> int:
     root = Path(args.path)
     if not root.exists():
         print(f"Error: path '{root}' does not exist", file=sys.stderr)
-        return 2
+        return 3
 
     report = discover_and_scan(root, online=args.online)
     if args.as_json:
@@ -480,14 +665,22 @@ def main() -> int:
         print(f"Manifests    : {len(report['manifests_audited'])} audited")
         for m in report["manifests_audited"]:
             print(f"  - [{m['ecosystem']}] {m['manifest']} ({m['direct_prod_count']} direct prod deps)")
+        if report["scan_errors"]:
+            print("\nScan Errors (Fail-Closed):")
+            for err in report["scan_errors"]:
+                print(f"  [ERROR] {err}")
         if report["findings"]:
             print("\nFindings:")
             for f in report["findings"]:
                 print(f"  [{f['severity']}] ({f['category']}) {f['manifest']} :: {f['package']} -> {f['message']}")
-        else:
+        elif not report["scan_errors"]:
             print("\nNo structural/hygiene findings detected.")
 
-    return 1 if (report["severity_counts"]["P0"] > 0 or report["severity_counts"]["P1"] > 0) else 0
+    if report["severity_counts"]["P0"] > 0 or report["severity_counts"]["P1"] > 0:
+        return 1
+    if report["scan_errors"]:
+        return 3
+    return 0
 
 
 if __name__ == "__main__":
