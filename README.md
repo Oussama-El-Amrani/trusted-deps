@@ -8,7 +8,8 @@ libraries and packages for **mission-critical software**.
 
 | Skill | Purpose | Key Gates & Tools |
 | :--- | :--- | :--- |
-| **[`library-selection`](./skills/library-selection/SKILL.md)** | End-to-end decision workflow for adopting any third-party package across Go, JS/TS, Python, Rust, and Java | Stdlib-first check, hard-gate disqualifiers, 0–100 weighted rubric, supply-chain & SBOM checks, ADR template, `scripts/audit_package.py` |
+| **[`dependency-audit`](./skills/dependency-audit/SKILL.md)** | **Existing-codebase audit orchestrator** across Go, JS/TS, Python, Rust, and Java | Auto-discovers manifests, lockfile/pinning hygiene, dev-in-prod leaks, overlapping/unused deps, OSV batch CVEs, P0–P3 triage report, `scripts/audit_repo_deps.py` |
+| **[`library-selection`](./skills/library-selection/SKILL.md)** | End-to-end decision workflow for adopting any **new** third-party package | Stdlib-first check, hard-gate disqualifiers, 0–100 weighted rubric, supply-chain & SBOM checks, ADR template, `scripts/audit_package.py` |
 | **[`license-compliance`](./skills/license-compliance/SKILL.md)** | Strict **Permissive-Only** license enforcement across direct & transitive dependencies | Allows only `MIT`, `Apache-2.0`, `BSD`, `ISC`, `0BSD`, `Unlicense`, `CC0-1.0`, `Zlib`, `BSL-1.0`; auto-rejects `GPL`/`AGPL`/`LGPL`/`MPL`/`BUSL`/`SSPL`/proprietary; `scripts/check_license.py` |
 | **[`dependency-deprecation-audit`](./skills/dependency-deprecation-audit/SKILL.md)** | Detects explicit deprecation, repository archival, yanked/retracted releases, and silent abandonment | `CRITICAL_EOL` / `DEPRECATED` / `STALE_REVIEW` / `HEALTHY` classification, strangler-fig migration playbook, `scripts/check_deprecation.py` |
 
@@ -18,6 +19,18 @@ libraries and packages for **mission-critical software**.
 choice-library-skills/
 ├── README.md
 └── skills/
+    ├── dependency-audit/
+    │   ├── SKILL.md
+    │   ├── references/
+    │   │   ├── common-audit-cases.md
+    │   │   ├── ecosystem-audit-commands.md
+    │   │   └── triage-severity-matrix.md
+    │   ├── scripts/
+    │   │   └── audit_repo_deps.py
+    │   ├── resources/
+    │   │   └── dependency-audit-report.md
+    │   └── examples/
+    │       └── sample-repo-audit.md
     ├── library-selection/
     │   ├── SKILL.md
     │   ├── references/
@@ -69,12 +82,15 @@ cp -r skills/* ~/.gemini/config/skills/
 All scripts use **Python 3 standard library only** (zero external dependencies).
 
 ```bash
-# 1. Audit a candidate package (registry + GitHub health + OSV.dev CVEs)
+# 1. Audit all existing dependencies in a repository (add --online for OSV.dev batch CVEs)
+python3 skills/dependency-audit/scripts/audit_repo_deps.py --path /path/to/repo
+
+# 2. Audit a candidate package before adopting it (registry + GitHub health + OSV.dev CVEs)
 python3 skills/library-selection/scripts/audit_package.py --ecosystem go --package github.com/google/uuid
 
-# 2. Validate an SPDX license expression (Permissive-Only gate)
+# 3. Validate an SPDX license expression (Permissive-Only gate)
 python3 skills/license-compliance/scripts/check_license.py "(MIT OR Apache-2.0)"
 
-# 3. Check deprecation, repo archival, and release staleness
+# 4. Check deprecation, repo archival, and release staleness
 python3 skills/dependency-deprecation-audit/scripts/check_deprecation.py --ecosystem npm --package moment
 ```
