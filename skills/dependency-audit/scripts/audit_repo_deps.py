@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "mission-critical-dependency-audit/1.0"
+USER_AGENT = "safedep-dependency-audit/1.0"
 
 SKIP_DIRS = {
     ".git",

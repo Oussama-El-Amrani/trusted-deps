@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-USER_AGENT = "mission-critical-library-audit/1.0"
+USER_AGENT = "safedep-library-audit/1.0"
 PERMISSIVE_ALLOWLIST = {
     "MIT",
     "MIT-0",

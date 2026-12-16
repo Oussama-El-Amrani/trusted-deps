@@ -1,4 +1,6 @@
-# Mission-Critical Library & Dependency Skills
+# safedep
+
+> **Safe, mission-critical library selection & dependency auditing for AI coding agents.**
 
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-Standard-blue.svg)](https://agentskills.io)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
@@ -58,11 +60,11 @@ This suite enforces:
 
 ```bash
 # Install all 4 skills from this repository
-npx skills add <owner>/choice-library-skills
+npx skills add <owner>/safedep
 
 # Or install a single skill
-npx skills add <owner>/choice-library-skills --skill dependency-audit
-npx skills add <owner>/choice-library-skills --skill library-selection
+npx skills add <owner>/safedep --skill dependency-audit
+npx skills add <owner>/safedep --skill library-selection
 ```
 
 ### Manual Installation
@@ -128,7 +130,7 @@ python3 skills/dependency-deprecation-audit/scripts/check_deprecation.py --ecosy
 Follows the [Agent Skills](https://agentskills.io) progressive-disclosure layout:
 
 ```text
-choice-library-skills/
+safedep/
 ├── LICENSE
 ├── README.md
 └── skills/

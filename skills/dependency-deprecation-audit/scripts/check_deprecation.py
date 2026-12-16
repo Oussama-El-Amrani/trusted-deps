@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-USER_AGENT = "mission-critical-deprecation-audit/1.0"
+USER_AGENT = "safedep-deprecation-audit/1.0"
 
 
 def http_json(url: str, *, headers: dict[str, str] | None = None, timeout: int = 15) -> tuple[Any | None, str | None]:
