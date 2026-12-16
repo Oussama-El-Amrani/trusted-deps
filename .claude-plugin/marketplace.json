@@ -1,0 +1,39 @@
+{
+  "name": "safedep",
+  "owner": {
+    "name": "Oussama-El-Amrani",
+    "url": "https://github.com/Oussama-El-Amrani"
+  },
+  "metadata": {
+    "description": "Mission-critical library selection, dependency auditing, permissive-only license compliance, maintainer trust, and CI/container supply-chain Agent Skills.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "safedep",
+      "source": "./",
+      "description": "7-skill supply-chain security suite + zero-dependency fail-closed Python 3 CLIs and PreToolUse hooks for mission-critical software.",
+      "version": "1.0.0",
+      "license": "MIT",
+      "keywords": [
+        "supply-chain-security",
+        "dependency-audit",
+        "library-selection",
+        "license-compliance",
+        "sbom",
+        "ci-security",
+        "container-security",
+        "devsecops"
+      ],
+      "skills": [
+        "./skills/dependency-audit",
+        "./skills/library-selection",
+        "./skills/license-compliance",
+        "./skills/dependency-deprecation-audit",
+        "./skills/dependency-trust",
+        "./skills/ci-supply-chain",
+        "./skills/container-supply-chain"
+      ]
+    }
+  ]
+}

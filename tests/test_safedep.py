@@ -36,6 +36,7 @@ class TestSafedepSuite(unittest.TestCase):
 
     def test_json_configs_valid(self) -> None:
         for rel in (
+            ".claude-plugin/marketplace.json",
             "hooks/antigravity-hooks.json",
             "hooks/claude-code-settings.json",
             "skills/ci-supply-chain/resources/renovate-cooldown.json",

@@ -2,11 +2,17 @@
 
 > **Safe, mission-critical library selection & dependency auditing for AI coding agents.**
 
+[![CI](https://github.com/Oussama-El-Amrani/safedep/actions/workflows/test.yml/badge.svg)](https://github.com/Oussama-El-Amrani/safedep/actions/workflows/test.yml)
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-Standard-blue.svg)](https://agentskills.io)
 [![Compatible Agents](https://img.shields.io/badge/Agents-Claude_Code_%7C_Antigravity_%7C_Cursor_%7C_Codex_%7C_Copilot-purple.svg)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Scripts-Python_3_Stdlib_Only-brightgreen.svg)](https://www.python.org/)
 [![Ecosystems](https://img.shields.io/badge/Ecosystems-Go_%7C_JS/TS_%7C_Python_%7C_Rust_%7C_Java-informational.svg)](#supported-ecosystems)
+
+```bash
+# Quick Install (works with Claude Code, Antigravity, Cursor, Codex, Windsurf)
+npx skills add Oussama-El-Amrani/safedep
+```
 
 An open-source [Agent Skills](https://agentskills.io) suite that equips AI
 coding agents with rigorous, repeatable engineering gates for **choosing new
@@ -32,6 +38,28 @@ This suite enforces:
 - **Deprecation, archival & staleness detection** with safe strangler-fig migration playbooks
 - **Automatic Category Peer Benchmarking** comparing current/candidate packages against the top 3–5 proven industry standards so agents never settle for hobby or niche libraries
 - **Prioritized P0–P3 remediation reporting** for auditing existing repositories
+
+---
+
+## See It In Action
+
+```text
+# 1. PreToolUse Hook blocks unsafe / unsound / legacy installs BEFORE execution
+$ echo '{"tool_name":"Bash","tool_input":{"command":"cargo add serde_yml"}}' | python3 hooks/pretooluse_dep_guard.py
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+  "permissionDecisionReason": "safedep: Blocked banned/legacy package 'serde_yml' (deprecated & unsound GHSA-hhw4-xg65-fp2x — use yaml_serde or yaml-rust2)."}}
+
+# 2. Strict Permissive-Only SPDX Gate catches sneaky commercial clauses
+$ python3 skills/license-compliance/scripts/check_license.py "Apache-2.0 WITH Commons-Clause"
+Expression : Apache-2.0 WITH Commons-Clause
+Verdict    : REJECTED
+  [REJECT] Apache-2.0 WITH Commons-Clause (exception 'Commons-Clause' is not in the safe-exception allowlist)
+
+# 3. Category Peer Benchmark catches hobby/legacy choices & recommends the industry standard
+$ python3 skills/library-selection/scripts/benchmark_peers.py --ecosystem npm --current moment --peers date-fns,luxon --category "Date/Time"
+Verdict      : HOBBY_OR_NICHE_CHOICE
+Top Standard : date-fns (+52 pts, tier=PRODUCTION_GRADE, 0 CVEs, permissive license)
+```
 
 ---
 
@@ -103,7 +131,10 @@ Then copy `skills/*` to your agent's project-local or global skills directory:
 #### Claude Code
 
 ```bash
-# Project-local
+# Via Claude Code native plugin marketplace
+/plugin marketplace add Oussama-El-Amrani/safedep
+
+# Or manual project-local install
 mkdir -p /path/to/your-project/.claude/skills
 cp -r skills/* /path/to/your-project/.claude/skills/
 
