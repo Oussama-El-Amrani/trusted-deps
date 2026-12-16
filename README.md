@@ -219,12 +219,68 @@ python3 skills/container-supply-chain/scripts/audit_containers.py --path . [--js
 
 ---
 
+## Deterministic Enforcement: PreToolUse Hooks & CI Status Checks
+
+Agent Skills guide the model at the instruction layer; in a mission-critical
+software factory, pair them with **deterministic PreToolUse hooks** and
+**required CI status checks** bundled in this repository:
+
+### 1. PreToolUse Agent Hook (`hooks/pretooluse_dep_guard.py`)
+
+Intercepts shell commands before execution (auto-detecting both **Google
+Antigravity** and **Claude Code** JSON payloads) to:
+- **Hard-DENY** `curl | bash`, `--trusted-host`, `--extra-index-url`,
+  `http://` installs, floating `@latest`/`@*` installs, and known
+  banned/archived/copyleft packages (`moment`, `pycrypto`, `psycopg`,
+  `serde_yml`, `gopkg.in/yaml.v3`, `logback-classic`, etc.).
+- **Gate** any new package install (`npm/pnpm/yarn/bun add|install`,
+  `pip/uv/poetry install|add`, `go get`, `cargo add`) via `SAFEDEP_HOOK_MODE`:
+  - `ask` *(default)*: forces explicit human confirmation before installing.
+  - `live`: executes `audit_package.py --json` live and fails closed on
+    `REJECT` (exit `1`) or `ERROR` (exit `3`).
+  - `strict`: blocks all direct installs until audited.
+
+```bash
+# Google Antigravity (project-local)
+mkdir -p /path/to/your-project/.agents/hooks
+cp hooks/pretooluse_dep_guard.py /path/to/your-project/.agents/hooks/
+cp hooks/antigravity-hooks.json /path/to/your-project/.agents/hooks.json
+
+# Claude Code (project-local)
+mkdir -p /path/to/your-project/.claude/hooks
+cp hooks/pretooluse_dep_guard.py /path/to/your-project/.claude/hooks/
+# Merge hooks/claude-code-settings.json into .claude/settings.json
+```
+
+### 2. Required GitHub Actions CI Status Check (`.github/workflows/safedep-ci-gate.yml`)
+
+Copy [`.github/workflows/safedep-ci-gate.yml`](./.github/workflows/safedep-ci-gate.yml)
+into your target repository and mark both jobs as **Required Status Checks** in
+branch protection:
+- **`safedep-json-gates`**: Runs `audit_repo_deps.py --online --json`,
+  `audit_ci_pipelines.py --json`, and `audit_containers.py --json`, uploading
+  JSON reports as artifacts.
+- **`native-ecosystem-scanners`**: Auto-detects project manifests/Dockerfiles
+  and runs `govulncheck` (Go), `cargo-deny` (Rust), `pip-audit` (Python),
+  `trivy` (filesystem/IaC), and `cosign` (Sigstore image attestation).
+- All GitHub Actions are pinned to 40-char commit SHAs with
+  `permissions: contents: read`.
+
+---
+
 ## Repository Structure
 
 Follows the [Agent Skills](https://agentskills.io) progressive-disclosure layout:
 
 ```text
 safedep/
+├── .github/
+│   └── workflows/
+│       └── safedep-ci-gate.yml
+├── hooks/
+│   ├── antigravity-hooks.json
+│   ├── claude-code-settings.json
+│   └── pretooluse_dep_guard.py
 ├── LICENSE
 ├── README.md
 └── skills/
