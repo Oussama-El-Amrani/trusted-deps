@@ -86,8 +86,9 @@ TOKEN_SPEC = re.compile(r"\s*(?:(\()|(\))|([A-Za-z0-9.+_-]+)|(\S))")
 
 def normalize_expression(expr: str) -> str:
     cleaned = expr.strip()
-    if cleaned.lower() in COMMON_ALIASES:
-        return COMMON_ALIASES[cleaned.lower()]
+    # Replace multi-word common aliases per-branch (longest first) before tokenizing
+    for alias, spdx in sorted(COMMON_ALIASES.items(), key=lambda kv: -len(kv[0])):
+        cleaned = re.sub(rf"(?i)(?<![A-Za-z0-9_.-]){re.escape(alias)}(?![A-Za-z0-9_.-])", spdx, cleaned)
     # Support Rust/legacy slash syntax like "MIT/Apache-2.0" -> "MIT OR Apache-2.0"
     if "/" in cleaned and "://" not in cleaned:
         cleaned = re.sub(r"\s*/\s*", " OR ", cleaned)
@@ -229,7 +230,7 @@ def evaluate_expression(expr: str) -> dict[str, Any]:
     return {
         "expression": expr.strip(),
         "verdict": verdict,
-        "elected_permissive": sorted(set(elected)),
+        "elected_permissive": sorted(set(elected)) if verdict == "ALLOWED" else [],
         "rejected_reasons": sorted(set(rejected)),
     }
 

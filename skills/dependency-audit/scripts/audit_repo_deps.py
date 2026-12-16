@@ -146,7 +146,10 @@ OSV_ECOSYSTEM_MAP = {
     "maven": "Maven",
 }
 
-IMMUTABLE_GIT_REF_RE = re.compile(r"^([0-9a-fA-F]{40}|v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?)$")
+# Only 40-char SHA-1 or 64-char SHA-256 commit hashes are immutable (SemVer git tags can be force-pushed)
+IMMUTABLE_GIT_REF_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
+PARTIAL_WILDCARD_RE = re.compile(r"(?:^|\.)(?:[xX*])$")
+TRUSTED_NPM_HOSTS = ("https://registry.npmjs.org/", "https://npm.pkg.github.com/", "https://registry.yarnpkg.com/")
 
 
 def add_finding(
@@ -197,11 +200,14 @@ def check_pinning(
     spec: str,
 ) -> None:
     s = spec.strip()
+    # Unwrap PEP 508 direct URL syntax: "@ https://..." or "@ git+https://..."
+    if s.startswith("@"):
+        s = s[1:].strip()
     if "http://" in s.lower():
         add_finding(findings, "P0", "supply-chain", ecosystem, manifest, pkg, f"Insecure http:// dependency reference: '{s}'")
         return
-    if s in ("*", "latest", "LATEST", "RELEASE", "x", "X", "", "unpinned") or s.endswith("+"):
-        add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Unpinned floating version '{s or '(none)'}'")
+    if s in ("*", "latest", "LATEST", "RELEASE", "x", "X", "", "unpinned") or s.endswith("+") or PARTIAL_WILDCARD_RE.search(s):
+        add_finding(findings, "P1", "pinning", ecosystem, manifest, pkg, f"Unpinned floating/wildcard version '{s or '(none)'}'")
         return
     if any(s.startswith(p) for p in ("git+", "git://", "github:")):
         if not is_git_ref_pinned(s):
@@ -212,8 +218,19 @@ def check_pinning(
                 ecosystem,
                 manifest,
                 pkg,
-                f"Mutable git dependency (must pin 40-char commit SHA or SemVer tag): '{s}'",
+                f"Mutable git dependency (must pin 40/64-char commit SHA; tags/branches are mutable): '{s}'",
             )
+        return
+    if s.startswith("https://"):
+        add_finding(
+            findings,
+            "P1",
+            "supply-chain",
+            ecosystem,
+            manifest,
+            pkg,
+            f"Direct external HTTPS URL dependency bypasses registry integrity & OSV checks: '{s}'",
+        )
         return
     if s.startswith(("file:", "link:")):
         add_finding(findings, "P2", "supply-chain", ecosystem, manifest, pkg, f"Local path dependency '{s}' — verify reproducibility & SBOM tracking")
@@ -337,9 +354,12 @@ def scan_requirements_txt(path: Path, rel: str, findings: list[dict[str, Any]], 
         joined_lines.append(buf.strip())
 
     prod_deps: dict[str, str] = {}
-    has_hashes = False
+    hashed_dep_count = 0
     for line in joined_lines:
         if not line:
+            continue
+        if line.startswith("--trusted-host"):
+            add_finding(findings, "P0", "supply-chain", "pypi", rel, line, "Python --trusted-host disables TLS verification (MITM risk)")
             continue
         if line.startswith("--extra-index-url"):
             add_finding(
@@ -352,10 +372,14 @@ def scan_requirements_txt(path: Path, rel: str, findings: list[dict[str, Any]], 
                 "Python --extra-index-url creates dependency-confusion risk — use a single controlled index",
             )
             continue
-        if line.startswith(("-r", "--requirement", "-c", "--constraint", "-i", "--index-url")):
+        if line.startswith(("-i", "--index-url")):
+            if "http://" in line.lower():
+                add_finding(findings, "P0", "supply-chain", "pypi", rel, line, "Insecure http:// Python package index URL")
             continue
-        if "--hash=" in line:
-            has_hashes = True
+        if line.startswith(("-r", "--requirement", "-c", "--constraint")):
+            continue
+        line_has_hash = "--hash=" in line
+        if line_has_hash:
             line = line.split("--hash=", 1)[0].strip()
         if line.startswith(("http://", "https://", "git+")):
             check_pinning(findings, "pypi", rel, line, line)
@@ -364,15 +388,18 @@ def scan_requirements_txt(path: Path, rel: str, findings: list[dict[str, Any]], 
         if m:
             pkg, spec = m.group(1).lower(), m.group(2).strip() or "unpinned"
             prod_deps[pkg] = spec
+            if line_has_hash:
+                hashed_dep_count += 1
             check_pinning(findings, "pypi", rel, pkg, spec)
             exact = extract_exact_version(spec)
             if exact:
                 osv_targets.append({"ecosystem": "pypi", "package": pkg, "version": exact, "manifest": rel})
 
     lockfiles = ("uv.lock", "poetry.lock", "Pipfile.lock")
-    has_lock = has_hashes or any((path.parent / lf).exists() for lf in lockfiles)
+    all_hashed = bool(prod_deps) and hashed_dep_count == len(prod_deps)
+    has_lock = all_hashed or any((path.parent / lf).exists() for lf in lockfiles)
     if prod_deps and not has_lock:
-        add_finding(findings, "P1", "lockfile", "pypi", rel, "lockfile", "No Python lockfile (uv.lock/poetry.lock) or --hash pinning detected")
+        add_finding(findings, "P1", "lockfile", "pypi", rel, "lockfile", "No Python lockfile (uv.lock/poetry.lock) and not all requirements have --hash pinning")
 
     check_common_issues(findings, "pypi", rel, prod_deps)
     return {"ecosystem": "pypi", "manifest": rel, "direct_prod_count": len(prod_deps)}
@@ -406,10 +433,24 @@ def scan_pyproject_toml(path: Path, rel: str, findings: list[dict[str, Any]], os
         if pkg_raw.lower() == "python":
             continue
         pkg = pkg_raw.lower()
-        spec = val if isinstance(val, str) else (val.get("version") or val.get("git") or "unpinned" if isinstance(val, dict) else "unpinned")
-        prod_deps[pkg] = str(spec)
-        check_pinning(findings, "pypi", rel, pkg, str(spec))
-        exact = extract_exact_version(str(spec).lstrip("^~"))
+        if isinstance(val, str):
+            spec = val
+        elif isinstance(val, dict):
+            if "git" in val:
+                git_url = str(val["git"])
+                ref = val.get("rev") or val.get("tag") or val.get("branch") or ""
+                spec = f"git+{git_url}" + (f"#{ref}" if ref else "")
+            elif "url" in val:
+                spec = str(val["url"])
+            elif "path" in val and "version" not in val:
+                spec = f"file:{val['path']}"
+            else:
+                spec = str(val.get("version") or "unpinned")
+        else:
+            spec = "unpinned"
+        prod_deps[pkg] = spec
+        check_pinning(findings, "pypi", rel, pkg, spec)
+        exact = extract_exact_version(spec.lstrip("^~"))
         if exact:
             osv_targets.append({"ecosystem": "pypi", "package": pkg, "version": exact, "manifest": rel})
 
@@ -489,6 +530,11 @@ def scan_pom_xml(path: Path, rel: str, findings: list[dict[str, Any]], osv_targe
             if child.text:
                 props[key] = child.text.strip()
 
+    # Check for insecure http:// Maven repositories
+    for repo_url_el in root.findall(f".//{ns}repositories/{ns}repository/{ns}url"):
+        if repo_url_el.text and "http://" in repo_url_el.text.lower():
+            add_finding(findings, "P0", "supply-chain", "maven", rel, repo_url_el.text.strip(), "Insecure http:// Maven repository URL in pom.xml")
+
     # Only scan direct <project>/<dependencies>, NOT <dependencyManagement>
     deps_el = root.find(f"{ns}dependencies")
     if deps_el is not None:
@@ -534,6 +580,66 @@ def scan_gradle(path: Path, rel: str, findings: list[dict[str, Any]], osv_target
     return {"ecosystem": "maven", "manifest": rel, "direct_prod_count": len(prod_deps)}
 
 
+def scan_package_lock(path: Path, rel: str, findings: list[dict[str, Any]], osv_targets: list[dict[str, str]]) -> dict[str, Any]:
+    """Audit package-lock.json for tampered tarball URLs, missing integrity hashes, and install scripts."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except json.JSONDecodeError as exc:
+        add_finding(findings, "P1", "lockfile", "npm", rel, "package-lock.json", f"Invalid lockfile JSON: {exc}")
+        return {"ecosystem": "npm", "manifest": rel, "direct_prod_count": 0}
+
+    packages = data.get("packages") or {}
+    checked = 0
+    install_script_pkgs: list[str] = []
+    for pkg_path, meta in packages.items():
+        if not pkg_path or not isinstance(meta, dict) or meta.get("dev") or meta.get("link"):
+            continue
+        checked += 1
+        name = meta.get("name") or pkg_path.rsplit("node_modules/", 1)[-1]
+        ver = meta.get("version")
+        resolved = meta.get("resolved")
+        integrity = meta.get("integrity")
+        if resolved:
+            if "http://" in str(resolved).lower():
+                add_finding(findings, "P0", "lockfile-tampering", "npm", rel, name, f"Insecure http:// resolved tarball in lockfile: {resolved}")
+            elif not any(str(resolved).startswith(host) for host in TRUSTED_NPM_HOSTS):
+                add_finding(findings, "P1", "lockfile-tampering", "npm", rel, name, f"Non-standard tarball host in lockfile: {resolved}")
+        if resolved and not integrity:
+            add_finding(findings, "P1", "lockfile-tampering", "npm", rel, name, "Missing cryptographic integrity hash in package-lock.json")
+        if meta.get("hasInstallScript"):
+            install_script_pkgs.append(f"{name}@{ver}" if ver else name)
+        if ver:
+            osv_targets.append({"ecosystem": "npm", "package": name, "version": str(ver), "manifest": rel})
+
+    if install_script_pkgs:
+        sample = ", ".join(install_script_pkgs[:5]) + ("..." if len(install_script_pkgs) > 5 else "")
+        add_finding(
+            findings,
+            "P2",
+            "supply-chain",
+            "npm",
+            rel,
+            f"{len(install_script_pkgs)} package(s)",
+            f"Production lockfile contains packages with install scripts ({sample}) — enforce ignore-scripts=true",
+        )
+    return {"ecosystem": "npm", "manifest": rel, "direct_prod_count": checked}
+
+
+def scan_registry_config(path: Path, rel: str, findings: list[dict[str, Any]]) -> None:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    fname = path.name.lower()
+    if fname == ".npmrc":
+        if "http://" in text.lower():
+            add_finding(findings, "P0", "supply-chain", "npm", rel, ".npmrc", "Insecure http:// registry URL in .npmrc")
+        if not re.search(r"(?im)^\s*ignore-scripts\s*=\s*true\b", text):
+            add_finding(findings, "P2", "supply-chain", "npm", rel, ".npmrc", "Consider setting 'ignore-scripts=true' in .npmrc to block install-time code execution")
+    elif fname in ("pip.conf", "pip.ini", "uv.toml"):
+        if re.search(r"(?i)trusted-host", text):
+            add_finding(findings, "P0", "supply-chain", "pypi", rel, fname, f"trusted-host in {fname} disables TLS verification")
+        if re.search(r"(?i)extra-index-url", text):
+            add_finding(findings, "P1", "supply-chain", "pypi", rel, fname, f"extra-index-url in {fname} creates dependency-confusion risk")
+
+
 def query_osv_batch(targets: list[dict[str, str]], findings: list[dict[str, Any]]) -> dict[str, Any]:
     if not targets:
         return {"queried": 0, "vulnerable": 0}
@@ -563,6 +669,9 @@ def query_osv_batch(targets: list[dict[str, str]], findings: list[dict[str, Any]
             continue
 
         results = data.get("results") or []
+        if len(results) != len(chunk):
+            errors.append(f"Chunk {i // OSV_BATCH_CHUNK_SIZE + 1}: OSV returned {len(results)} results for {len(chunk)} queries")
+            continue
         for target, res in zip(chunk, results):
             vulns = res.get("vulns") or []
             if vulns:
@@ -599,6 +708,10 @@ def discover_and_scan(root: Path, online: bool) -> dict[str, Any]:
                 manifests.append(scan_go_mod(fpath, rel, findings, osv_targets))
             elif fname == "package.json":
                 manifests.append(scan_package_json(fpath, rel, findings, osv_targets))
+            elif fname == "package-lock.json":
+                manifests.append(scan_package_lock(fpath, rel, findings, osv_targets))
+            elif fname.lower() in (".npmrc", "pip.conf", "pip.ini", "uv.toml"):
+                scan_registry_config(fpath, rel, findings)
             elif re.fullmatch(r"requirements.*\.txt", fname):
                 manifests.append(scan_requirements_txt(fpath, rel, findings, osv_targets))
             elif fname == "pyproject.toml":

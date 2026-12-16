@@ -31,6 +31,11 @@ This skill coordinates the full mission-critical skill suite:
   [dependency-trust](../dependency-trust/SKILL.md) to separate
   production-maintained libraries from hobby/weekend projects and single-author
   abandonware.
+- **CI/CD & Container Supply Chain**: Invoke
+  [ci-supply-chain](../ci-supply-chain/SKILL.md) for `.github/workflows` /
+  `.gitlab-ci.yml` / `Makefile`, and
+  [container-supply-chain](../container-supply-chain/SKILL.md) for
+  `Dockerfile*` / `docker-compose*.yml`.
 - **Replacements**: Invoke [library-selection](../library-selection/SKILL.md)
   whenever a P0/P1 finding requires choosing a replacement library.
 

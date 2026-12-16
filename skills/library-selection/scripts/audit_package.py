@@ -107,55 +107,70 @@ def extract_github_repo(url: str | None) -> str | None:
     return match.group(1) if match else None
 
 
-def fetch_npm(package: str) -> dict[str, Any]:
+def fetch_npm(package: str, version: str | None = None) -> dict[str, Any]:
     encoded = urllib.parse.quote(package, safe="@/")
     data, err = http_json(f"https://registry.npmjs.org/{encoded}")
     if err or not isinstance(data, dict):
         return {"error": err or "invalid npm response"}
-    latest = (data.get("dist-tags") or {}).get("latest")
     versions = data.get("versions") or {}
-    latest_meta = versions.get(latest, {}) if latest else {}
-    repo = latest_meta.get("repository") or data.get("repository")
+    target_ver = version or (data.get("dist-tags") or {}).get("latest")
+    if target_ver not in versions:
+        return {"error": f"Version '{target_ver}' not found for npm package '{package}'"}
+    ver_meta = versions.get(target_ver, {})
+    repo = ver_meta.get("repository") or data.get("repository")
     repo_url = repo.get("url") if isinstance(repo, dict) else repo
-    lic = latest_meta.get("license") or data.get("license")
+    lic = ver_meta.get("license") or data.get("license")
     if isinstance(lic, dict):
         lic = lic.get("type")
     times = data.get("time") or {}
-    scripts = latest_meta.get("scripts") or {}
+    scripts = ver_meta.get("scripts") or {}
     install_hooks = [
         k for k in ("preinstall", "install", "postinstall", "prepare", "preuninstall", "postuninstall") if k in scripts
     ]
     return {
-        "latest_version": latest,
+        "latest_version": target_ver,
         "license": lic,
-        "deprecated": bool(latest_meta.get("deprecated")),
-        "deprecation_message": latest_meta.get("deprecated"),
+        "deprecated": bool(ver_meta.get("deprecated")),
+        "deprecation_message": ver_meta.get("deprecated"),
         "created_at": times.get("created"),
-        "last_release": times.get(latest) if latest else times.get("modified"),
-        "direct_dependencies": len(latest_meta.get("dependencies") or {}),
+        "last_release": times.get(target_ver) if target_ver else times.get("modified"),
+        "direct_dependencies": len(ver_meta.get("dependencies") or {}),
         "maintainers_count": len(data.get("maintainers") or []),
         "install_hooks": install_hooks,
         "repository_url": repo_url,
     }
 
 
-def fetch_pypi(package: str) -> dict[str, Any]:
+def fetch_pypi(package: str, version: str | None = None) -> dict[str, Any]:
     encoded = urllib.parse.quote(package)
-    data, err = http_json(f"https://pypi.org/pypi/{encoded}/json")
+    url = f"https://pypi.org/pypi/{encoded}/{urllib.parse.quote(version)}/json" if version else f"https://pypi.org/pypi/{encoded}/json"
+    data, err = http_json(url)
     if err or not isinstance(data, dict):
         return {"error": err or "invalid PyPI response"}
     info = data.get("info") or {}
-    version = info.get("version")
-    releases = (data.get("releases") or {}).get(version, []) if version else []
-    last_release = releases[0].get("upload_time_iso_8601") if releases else None
-    yanked = bool(info.get("yanked")) or (bool(releases) and all(r.get("yanked") for r in releases))
+    target_ver = info.get("version")
+    all_releases = data.get("releases") or {}
+    # Compute earliest upload timestamp across all releases for slopsquatting age detection
+    all_uploads = [
+        f.get("upload_time_iso_8601")
+        for files in all_releases.values()
+        if isinstance(files, list)
+        for f in files
+        if f.get("upload_time_iso_8601")
+    ]
+    created_at = min(all_uploads) if all_uploads else None
+    rel_files = (data.get("urls") or []) if version else (all_releases.get(target_ver, []) if target_ver else [])
+    last_release = rel_files[0].get("upload_time_iso_8601") if rel_files else None
+    yanked = bool(info.get("yanked")) or (bool(rel_files) and all(r.get("yanked") for r in rel_files))
     classifiers = info.get("classifiers") or []
     inactive = any("Development Status :: 7 - Inactive" in c for c in classifiers)
-    project_urls = info.get("project_urls") or {}
+    project_urls = {k.lower(): v for k, v in (info.get("project_urls") or {}).items()}
     repo_url = (
-        project_urls.get("Source")
-        or project_urls.get("Repository")
-        or project_urls.get("Homepage")
+        project_urls.get("source")
+        or project_urls.get("source code")
+        or project_urls.get("repository")
+        or project_urls.get("github")
+        or project_urls.get("homepage")
         or info.get("home_page")
     )
     lic = info.get("license_expression") or info.get("license")
@@ -165,10 +180,11 @@ def fetch_pypi(package: str) -> dict[str, Any]:
     raw_reqs = info.get("requires_dist") or []
     runtime_reqs = [r for r in raw_reqs if "extra ==" not in r and "extra==" not in r]
     return {
-        "latest_version": version,
+        "latest_version": target_ver,
         "license": lic,
         "deprecated": yanked or inactive,
         "deprecation_message": info.get("yanked_reason") or ("Development Status :: 7 - Inactive" if inactive else None),
+        "created_at": created_at,
         "last_release": last_release,
         "direct_dependencies": len(runtime_reqs),
         "requires_python": info.get("requires_python"),
@@ -176,20 +192,22 @@ def fetch_pypi(package: str) -> dict[str, Any]:
     }
 
 
-def fetch_crates(package: str) -> dict[str, Any]:
+def fetch_crates(package: str, version: str | None = None) -> dict[str, Any]:
     encoded = urllib.parse.quote(package)
     data, err = http_json(f"https://crates.io/api/v1/crates/{encoded}")
     if err or not isinstance(data, dict):
         return {"error": err or "invalid crates.io response"}
     crate = data.get("crate") or {}
     versions = data.get("versions") or []
-    target_ver = crate.get("max_stable_version") or crate.get("newest_version")
-    matched = next((v for v in versions if v.get("num") == target_ver), versions[0] if versions else {})
+    target_ver = version or crate.get("max_stable_version") or crate.get("newest_version")
+    matched = next((v for v in versions if v.get("num") == target_ver), None)
+    if matched is None:
+        return {"error": f"Version '{target_ver}' not found for crate '{package}'"}
     return {
         "latest_version": target_ver,
         "license": matched.get("license"),
         "deprecated": bool(matched.get("yanked")),
-        "deprecation_message": "Latest version yanked" if matched.get("yanked") else None,
+        "deprecation_message": f"Crate version {target_ver} is yanked" if matched.get("yanked") else None,
         "created_at": crate.get("created_at"),
         "last_release": matched.get("created_at") or crate.get("updated_at"),
         "downloads": crate.get("downloads"),
@@ -197,24 +215,37 @@ def fetch_crates(package: str) -> dict[str, Any]:
     }
 
 
-def fetch_go(package: str) -> dict[str, Any]:
+def fetch_go(package: str, version: str | None = None) -> dict[str, Any]:
     escaped = go_proxy_escape(package)
     encoded = urllib.parse.quote(escaped, safe="/!")
-    data, err = http_json(f"https://proxy.golang.org/{encoded}/@latest")
+    info_url = f"https://proxy.golang.org/{encoded}/@v/{urllib.parse.quote(version)}.info" if version else f"https://proxy.golang.org/{encoded}/@latest"
+    data, err = http_json(info_url)
     if err or not isinstance(data, dict):
         return {"error": err or "invalid Go proxy response"}
+    resolved_ver = data.get("Version")
+    deprecated = False
+    dep_msg = None
+    if resolved_ver:
+        mod_raw, mod_err = http_fetch(f"https://proxy.golang.org/{encoded}/@v/{urllib.parse.quote(resolved_ver)}.mod")
+        if mod_raw and not mod_err:
+            if re.search(r"(?im)^//\s*Deprecated:", mod_raw):
+                deprecated = True
+                dep_msg = "go.mod contains '// Deprecated:' directive"
+            elif re.search(rf"(?m)^\s*retract\s+{re.escape(resolved_ver)}\b", mod_raw):
+                deprecated = True
+                dep_msg = f"Version {resolved_ver} is retracted in go.mod"
     repo_url = f"https://{package}" if package.startswith("github.com/") else None
     return {
-        "latest_version": data.get("Version"),
+        "latest_version": resolved_ver,
         "license": None,
-        "deprecated": False,
-        "deprecation_message": None,
+        "deprecated": deprecated,
+        "deprecation_message": dep_msg,
         "last_release": data.get("Time"),
         "repository_url": repo_url,
     }
 
 
-def fetch_maven(package: str) -> dict[str, Any]:
+def fetch_maven(package: str, version: str | None = None) -> dict[str, Any]:
     if ":" not in package:
         return {"error": "Maven package must use groupId:artifactId format"}
     group_id, artifact_id = package.split(":", 1)
@@ -226,21 +257,22 @@ def fetch_maven(package: str) -> dict[str, Any]:
     if not docs:
         return {"error": f"Artifact {package} not found on Maven Central"}
     doc = docs[0]
-    version = doc.get("latestVersion")
+    target_ver = version or doc.get("latestVersion")
     ts = doc.get("timestamp")
     last_release = (
         dt.datetime.fromtimestamp(ts / 1000, tz=dt.timezone.utc).isoformat()
         if isinstance(ts, (int, float))
         else None
     )
-    # Inspect published POM for <licenses> and <relocation>
     pom_license = None
     relocated_to = None
     repo_url = None
-    if version:
+    if target_ver:
         g_path = group_id.replace(".", "/")
-        pom_url = f"https://repo1.maven.org/maven2/{g_path}/{artifact_id}/{version}/{artifact_id}-{version}.pom"
+        pom_url = f"https://repo1.maven.org/maven2/{g_path}/{artifact_id}/{target_ver}/{artifact_id}-{target_ver}.pom"
         pom_raw, pom_err = http_fetch(pom_url)
+        if pom_err and version:
+            return {"error": f"Maven POM for {package}:{target_ver} not found: {pom_err}"}
         if pom_raw and not pom_err:
             try:
                 root = ET.fromstring(pom_raw)
@@ -263,7 +295,7 @@ def fetch_maven(package: str) -> dict[str, Any]:
             except ET.ParseError:
                 pass
     return {
-        "latest_version": version,
+        "latest_version": target_ver,
         "license": pom_license,
         "deprecated": bool(relocated_to),
         "deprecation_message": f"Maven artifact relocated to {relocated_to}" if relocated_to else None,
@@ -361,6 +393,8 @@ def evaluate_hard_gates(
         failures.append(f"Package flagged deprecated/yanked/relocated: {registry.get('deprecation_message')}")
     if github and (github.get("archived") or github.get("disabled")):
         failures.append(f"GitHub repository {github.get('repo')} is archived or disabled")
+    elif github is None and not registry.get("error"):
+        warnings.append("No verifiable GitHub source repository linked — verify source provenance manually")
 
     license_expr = resolve_license(registry, github)
     if not license_expr or str(license_expr).upper() in ("NOASSERTION", "NONE", "UNKNOWN"):
@@ -374,7 +408,9 @@ def evaluate_hard_gates(
                     f"License '{license_expr}' rejected: {'; '.join(lic_res['rejected_reasons'])}"
                 )
         else:
-            warnings.append(f"Could not load check_license.py to validate '{license_expr}'")
+            errors.append(
+                f"Cannot verify license '{license_expr}': sibling license-compliance/scripts/check_license.py not found (fail-closed)"
+            )
 
     vuln_count = osv.get("count", 0)
     if vuln_count > 0:
@@ -426,7 +462,7 @@ def main() -> int:
         "go": fetch_go,
         "maven": fetch_maven,
     }
-    registry = fetchers[args.ecosystem](args.package)
+    registry = fetchers[args.ecosystem](args.package, args.version)
     gh_repo = args.github or extract_github_repo(registry.get("repository_url"))
     github = fetch_github(gh_repo) if gh_repo else None
     target_version = args.version or registry.get("latest_version")

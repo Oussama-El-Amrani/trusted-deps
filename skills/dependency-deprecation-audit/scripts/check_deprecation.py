@@ -102,39 +102,47 @@ def days_since(iso_ts: str | None) -> int | None:
         return None
 
 
-def inspect_registry(ecosystem: str, package: str) -> dict[str, Any]:
+def inspect_registry(ecosystem: str, package: str, version: str | None = None) -> dict[str, Any]:
     if ecosystem == "npm":
         data, err = http_json(f"https://registry.npmjs.org/{urllib.parse.quote(package, safe='@/')}")
         if err or not isinstance(data, dict):
             return {"error": err or "invalid npm response"}
-        latest = (data.get("dist-tags") or {}).get("latest")
-        meta = (data.get("versions") or {}).get(latest, {}) if latest else {}
+        versions = data.get("versions") or {}
+        target = version or (data.get("dist-tags") or {}).get("latest")
+        if target not in versions:
+            return {"error": f"Version '{target}' not found for npm package '{package}'"}
+        meta = versions.get(target, {})
         repo = meta.get("repository") or data.get("repository")
         return {
-            "latest_version": latest,
+            "latest_version": target,
             "deprecated": bool(meta.get("deprecated")),
             "reason": meta.get("deprecated"),
-            "last_release": (data.get("time") or {}).get(latest),
+            "last_release": (data.get("time") or {}).get(target),
             "repository_url": repo.get("url") if isinstance(repo, dict) else repo,
         }
 
     if ecosystem == "pypi":
-        data, err = http_json(f"https://pypi.org/pypi/{urllib.parse.quote(package)}/json")
+        url = (
+            f"https://pypi.org/pypi/{urllib.parse.quote(package)}/{urllib.parse.quote(version)}/json"
+            if version
+            else f"https://pypi.org/pypi/{urllib.parse.quote(package)}/json"
+        )
+        data, err = http_json(url)
         if err or not isinstance(data, dict):
             return {"error": err or "invalid PyPI response"}
         info = data.get("info") or {}
-        version = info.get("version")
-        releases = (data.get("releases") or {}).get(version, []) if version else []
+        target = info.get("version")
+        releases = (data.get("urls") or []) if version else ((data.get("releases") or {}).get(target, []) if target else [])
         classifiers = info.get("classifiers") or []
         inactive = any("Development Status :: 7 - Inactive" in c for c in classifiers)
         yanked = bool(info.get("yanked")) or (bool(releases) and all(r.get("yanked") for r in releases))
-        urls = info.get("project_urls") or {}
+        urls = {k.lower(): v for k, v in (info.get("project_urls") or {}).items()}
         return {
-            "latest_version": version,
+            "latest_version": target,
             "deprecated": yanked or inactive,
             "reason": info.get("yanked_reason") or ("Development Status :: 7 - Inactive" if inactive else None),
             "last_release": releases[0].get("upload_time_iso_8601") if releases else None,
-            "repository_url": urls.get("Source") or urls.get("Repository") or info.get("home_page"),
+            "repository_url": urls.get("source") or urls.get("repository") or urls.get("homepage") or info.get("home_page"),
         }
 
     if ecosystem == "crates":
@@ -143,25 +151,41 @@ def inspect_registry(ecosystem: str, package: str) -> dict[str, Any]:
             return {"error": err or "invalid crates.io response"}
         crate = data.get("crate") or {}
         versions = data.get("versions") or []
-        target_ver = crate.get("max_stable_version") or crate.get("newest_version")
-        matched = next((v for v in versions if v.get("num") == target_ver), versions[0] if versions else {})
+        target_ver = version or crate.get("max_stable_version") or crate.get("newest_version")
+        matched = next((v for v in versions if v.get("num") == target_ver), None)
+        if matched is None:
+            return {"error": f"Version '{target_ver}' not found for crate '{package}'"}
         return {
             "latest_version": target_ver,
             "deprecated": bool(matched.get("yanked")),
-            "reason": "Latest crate version is yanked" if matched.get("yanked") else None,
+            "reason": f"Crate version {target_ver} is yanked" if matched.get("yanked") else None,
             "last_release": matched.get("created_at") or crate.get("updated_at"),
             "repository_url": crate.get("repository"),
         }
 
     if ecosystem == "go":
         escaped = go_proxy_escape(package)
-        data, err = http_json(f"https://proxy.golang.org/{urllib.parse.quote(escaped, safe='/!')}/@latest")
+        encoded = urllib.parse.quote(escaped, safe="/!")
+        info_url = f"https://proxy.golang.org/{encoded}/@v/{urllib.parse.quote(version)}.info" if version else f"https://proxy.golang.org/{encoded}/@latest"
+        data, err = http_json(info_url)
         if err or not isinstance(data, dict):
             return {"error": err or "invalid Go proxy response"}
+        resolved_ver = data.get("Version")
+        deprecated = False
+        reason = None
+        if resolved_ver:
+            mod_raw, mod_err = http_fetch(f"https://proxy.golang.org/{encoded}/@v/{urllib.parse.quote(resolved_ver)}.mod")
+            if mod_raw and not mod_err:
+                if re.search(r"(?im)^//\s*Deprecated:", mod_raw):
+                    deprecated = True
+                    reason = "go.mod contains '// Deprecated:' directive"
+                elif re.search(rf"(?m)^\s*retract\s+{re.escape(resolved_ver)}\b", mod_raw):
+                    deprecated = True
+                    reason = f"Version {resolved_ver} is retracted in go.mod"
         return {
-            "latest_version": data.get("Version"),
-            "deprecated": False,
-            "reason": None,
+            "latest_version": resolved_ver,
+            "deprecated": deprecated,
+            "reason": reason,
             "last_release": data.get("Time"),
             "repository_url": f"https://{package}" if package.startswith("github.com/") else None,
         }
@@ -177,7 +201,7 @@ def inspect_registry(ecosystem: str, package: str) -> dict[str, Any]:
         docs = (data.get("response") or {}).get("docs") or []
         if not docs:
             return {"error": f"Artifact {package} not found"}
-        version = docs[0].get("latestVersion")
+        target_ver = version or docs[0].get("latestVersion")
         ts = docs[0].get("timestamp")
         last_release = (
             dt.datetime.fromtimestamp(ts / 1000, tz=dt.timezone.utc).isoformat()
@@ -186,9 +210,11 @@ def inspect_registry(ecosystem: str, package: str) -> dict[str, Any]:
         )
         relocated_to = None
         repo_url = None
-        if version:
-            pom_url = f"https://repo1.maven.org/maven2/{g.replace('.', '/')}/{a}/{version}/{a}-{version}.pom"
+        if target_ver:
+            pom_url = f"https://repo1.maven.org/maven2/{g.replace('.', '/')}/{a}/{target_ver}/{a}-{target_ver}.pom"
             pom_raw, pom_err = http_fetch(pom_url)
+            if pom_err and version:
+                return {"error": f"Maven POM for {package}:{target_ver} not found: {pom_err}"}
             if pom_raw and not pom_err:
                 try:
                     root = ET.fromstring(pom_raw)
@@ -204,7 +230,7 @@ def inspect_registry(ecosystem: str, package: str) -> dict[str, Any]:
                 except ET.ParseError:
                     pass
         return {
-            "latest_version": version,
+            "latest_version": target_ver,
             "deprecated": bool(relocated_to),
             "reason": f"Maven artifact relocated to {relocated_to}" if relocated_to else None,
             "last_release": last_release,
@@ -285,6 +311,10 @@ def classify(
     if push_age is not None and push_age > stale_days:
         stale_findings.append(f"Last GitHub push was {push_age} days ago (threshold: {stale_days} days)")
 
+    if vuln_count > 0:
+        stale_findings.append(f"Open OSV vulnerabilities ({vuln_count}): {', '.join(osv.get('ids') or [])}")
+        return ("CRITICAL_EOL" if len(stale_findings) > 1 else "STALE_REVIEW"), stale_findings
+
     if stale_findings:
         return "STALE_REVIEW", stale_findings
     return "HEALTHY", ["No explicit deprecation, archival, or staleness flags detected"]
@@ -294,12 +324,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Check a package for deprecation, archival, EOL, and staleness (fail-closed).")
     parser.add_argument("--ecosystem", required=True, choices=["npm", "pypi", "crates", "go", "maven"])
     parser.add_argument("--package", required=True)
+    parser.add_argument("--version", help="Specific pinned version to audit (defaults to latest)")
     parser.add_argument("--github", help="Optional GitHub repo override (owner/repo)")
     parser.add_argument("--stale-days", type=int, default=540, help="Days without release/push before STALE_REVIEW (default: 540)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     args = parser.parse_args()
 
-    registry = inspect_registry(args.ecosystem, args.package)
+    registry = inspect_registry(args.ecosystem, args.package, args.version)
     gh_repo = args.github or extract_github_repo(registry.get("repository_url"))
     github = inspect_github(gh_repo) if gh_repo else None
     osv = inspect_osv(args.ecosystem, args.package, registry.get("latest_version"))

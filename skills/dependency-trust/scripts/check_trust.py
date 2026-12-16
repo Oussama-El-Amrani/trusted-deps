@@ -179,14 +179,14 @@ def evaluate_trust(
     elif push_age_days is not None and push_age_days <= 180:
         positive_signals.append(f"Active recent commits (pushed {push_age_days} days ago)")
 
-    # Tier classification with anti-spoofing age cap
+    # Tier classification with anti-spoofing age cap and strict bus-factor >= 2 gate
     if archived or disabled or weekend_burst:
         tier = "HOBBY_OR_UNMAINTAINED"
     elif age_days is not None and age_days < 180:
         tier = "EARLY_STAGE" if score >= 40 else "HOBBY_OR_UNMAINTAINED"
-    elif score >= 80 and not (push_age_days is not None and push_age_days > 540):
+    elif score >= 80 and contrib_count >= 2 and top1_share < 90 and not (push_age_days is not None and push_age_days > 540):
         tier = "PRODUCTION_GRADE"
-    elif score >= 60 and not (contrib_count <= 1 and (push_age_days or 0) > 365):
+    elif score >= 60 and contrib_count >= 2 and top1_share < 95 and not (push_age_days is not None and push_age_days > 540):
         tier = "COMMUNITY_MATURE"
     elif score >= 40 and (push_age_days is None or push_age_days <= 365):
         tier = "EARLY_STAGE"
@@ -236,29 +236,48 @@ def main() -> int:
         print(json.dumps({"repo": repo, "status": "ERROR", "error": err or f"HTTP {status}"}, indent=2))
         return 3
 
+    def is_transient_or_auth_error(code: int | None, err_msg: str | None) -> bool:
+        return bool(err_msg) and (code is None or code in (401, 403, 429, 500, 502, 503, 504))
+
     contribs_raw, c_status, c_err = github_get(f"/repos/{repo}/contributors?per_page=30")
-    if c_err and c_status in (403, 429, 500, 502, 503):
+    if is_transient_or_auth_error(c_status, c_err):
         print(json.dumps({"repo": repo, "status": "ERROR", "error": f"Contributors API failed: {c_err}"}, indent=2))
         return 3
     contributors = contribs_raw if isinstance(contribs_raw, list) else []
 
     releases_raw, r_status, r_err = github_get(f"/repos/{repo}/releases?per_page=10")
-    if r_err and r_status in (403, 429, 500, 502, 503):
+    if is_transient_or_auth_error(r_status, r_err):
         print(json.dumps({"repo": repo, "status": "ERROR", "error": f"Releases API failed: {r_err}"}, indent=2))
         return 3
     releases = releases_raw if isinstance(releases_raw, list) else []
     if not releases:
-        # Fallback to /tags for tag-only repos (e.g., many Go/Google libraries)
-        tags_raw, _, _ = github_get(f"/repos/{repo}/tags?per_page=10")
+        tags_raw, t_status, t_err = github_get(f"/repos/{repo}/tags?per_page=10")
+        if is_transient_or_auth_error(t_status, t_err):
+            print(json.dumps({"repo": repo, "status": "ERROR", "error": f"Tags API failed: {t_err}"}, indent=2))
+            return 3
         if isinstance(tags_raw, list):
             releases = tags_raw
 
-    workflows_raw, wf_status, _ = github_get(f"/repos/{repo}/contents/.github/workflows")
+    workflows_raw, wf_status, wf_err = github_get(f"/repos/{repo}/contents/.github/workflows")
+    if is_transient_or_auth_error(wf_status, wf_err):
+        print(json.dumps({"repo": repo, "status": "ERROR", "error": f"Workflows API failed: {wf_err}"}, indent=2))
+        return 3
     has_ci = wf_status == 200 and isinstance(workflows_raw, list) and len(workflows_raw) > 0
 
-    _, sec_root_status, _ = github_get(f"/repos/{repo}/contents/SECURITY.md")
-    _, sec_gh_status, _ = (None, 200, None) if sec_root_status == 200 else github_get(f"/repos/{repo}/contents/.github/SECURITY.md")
-    has_security_md = sec_root_status == 200 or sec_gh_status == 200
+    # Use GitHub community profile API to detect both repo-level and org-level .github/SECURITY.md
+    profile_raw, p_status, p_err = github_get(f"/repos/{repo}/community/profile")
+    if is_transient_or_auth_error(p_status, p_err):
+        print(json.dumps({"repo": repo, "status": "ERROR", "error": f"Community profile API failed: {p_err}"}, indent=2))
+        return 3
+    has_security_md = bool(
+        isinstance(profile_raw, dict) and ((profile_raw.get("files") or {}).get("security") is not None)
+    )
+    if not has_security_md:
+        _, sec_root_status, sec_root_err = github_get(f"/repos/{repo}/contents/SECURITY.md")
+        if is_transient_or_auth_error(sec_root_status, sec_root_err):
+            print(json.dumps({"repo": repo, "status": "ERROR", "error": f"SECURITY.md API failed: {sec_root_err}"}, indent=2))
+            return 3
+        has_security_md = sec_root_status == 200
 
     result = evaluate_trust(repo_meta, contributors, releases, has_ci, has_security_md)
     report = {"repo": repo, **result}

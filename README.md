@@ -43,6 +43,8 @@ This suite enforces:
 | **[`license-compliance`](./skills/license-compliance/SKILL.md)** | Verifying direct or transitive SPDX licenses and dual-license expressions | Strict permissive-only allowlist, compound `AND`/`OR`/`WITH` SPDX parser, transitive license scanner commands (`scripts/check_license.py`) |
 | **[`dependency-deprecation-audit`](./skills/dependency-deprecation-audit/SKILL.md)** | Checking deprecation, EOL, archived repos, yanked/retracted versions, or planning a library migration | `CRITICAL_EOL` / `DEPRECATED` / `STALE_REVIEW` / `HEALTHY` classification, strangler-fig migration playbook (`scripts/check_deprecation.py`) |
 | **[`dependency-trust`](./skills/dependency-trust/SKILL.md)** | Evaluating whether a library is **production-maintained** vs a **hobby/weekend project** or single-author abandonware | Bus factor & contributor concentration, org vs personal repo, SemVer & release cadence, CI & `SECURITY.md`, hobby red flags (`scripts/check_trust.py`) |
+| **[`ci-supply-chain`](./skills/ci-supply-chain/SKILL.md)** | Authoring or auditing **CI/CD pipelines** (`.github/workflows`, `.gitlab-ci.yml`, `Makefile`, Renovate/Dependabot) | Full 40-char SHA action pinning, blocks `pull_request_target` + checkout, `curl \| bash`, `write-all` permissions, 7-day release cooldown template (`scripts/audit_ci_pipelines.py`) |
+| **[`container-supply-chain`](./skills/container-supply-chain/SKILL.md)** | Authoring or auditing **Dockerfiles, Containerfiles, and docker-compose** specs | Immutable `@sha256:` digest pinning, blocks `:latest`, EOL OS/runtime tags, `ADD http(s)://`, `curl \| bash`, `privileged: true`, and root containers (`scripts/audit_containers.py`) |
 
 ---
 
@@ -69,12 +71,12 @@ Automatically detects and installs into Claude Code, Antigravity, Cursor,
 Codex, Windsurf, and more:
 
 ```bash
-# Install all 5 skills
-npx skills add <owner>/safedep
+# Install all 7 skills
+npx skills add Oussama-El-Amrani/safedep
 
 # Or install a single skill
-npx skills add <owner>/safedep --skill dependency-audit
-npx skills add <owner>/safedep --skill library-selection
+npx skills add Oussama-El-Amrani/safedep --skill dependency-audit
+npx skills add Oussama-El-Amrani/safedep --skill library-selection
 ```
 
 ### Option 2: Agent-Specific Installation
@@ -82,7 +84,7 @@ npx skills add <owner>/safedep --skill library-selection
 First, clone this repository (or download a release):
 
 ```bash
-git clone https://github.com/<owner>/safedep.git
+git clone https://github.com/Oussama-El-Amrani/safedep.git
 cd safedep
 ```
 
@@ -175,6 +177,8 @@ you ask prompts like:
   > *"Check if any of our dependencies are deprecated or archived and give me a zero-downtime migration plan."*
 - **Evaluating maintainer trust (production vs hobby project):**
   > *"Is this GitHub library a trusted, actively maintained production project or a hobby/weekend project?"*
+- **Hardening CI/CD pipelines & Dockerfiles:**
+  > *"Audit our GitHub Actions workflows and Dockerfiles for unpinned actions, mutable base images, and supply-chain risks."*
 
 ---
 
@@ -198,6 +202,12 @@ python3 skills/dependency-deprecation-audit/scripts/check_deprecation.py --ecosy
 
 # 5. Evaluate maintainer trust & maturity (production-grade vs hobby project)
 python3 skills/dependency-trust/scripts/check_trust.py --repo google/uuid [--json]
+
+# 6. Audit CI/CD workflows & Makefiles for unpinned actions, pwn-requests, and curl|bash
+python3 skills/ci-supply-chain/scripts/audit_ci_pipelines.py --path . [--json]
+
+# 7. Audit Dockerfiles & docker-compose files for unpinned images, EOL bases, and root containers
+python3 skills/container-supply-chain/scripts/audit_containers.py --path . [--json]
 ```
 
 > **Tip:** Set `GITHUB_TOKEN` in your environment to avoid GitHub API rate
@@ -252,15 +262,29 @@ safedep/
     │   │   └── migration-playbook.md
     │   └── scripts/
     │       └── check_deprecation.py
-    └── dependency-trust/
+    ├── dependency-trust/
+    │   ├── SKILL.md
+    │   ├── references/
+    │   │   ├── trust-vs-hobby-signals.md
+    │   │   └── maintainer-due-diligence.md
+    │   ├── examples/
+    │   │   └── sample-trust-verdicts.md
+    │   └── scripts/
+    │       └── check_trust.py
+    ├── ci-supply-chain/
+    │   ├── SKILL.md
+    │   ├── references/
+    │   │   └── ci-threats-and-controls.md
+    │   ├── resources/
+    │   │   └── renovate-cooldown.json
+    │   └── scripts/
+    │       └── audit_ci_pipelines.py
+    └── container-supply-chain/
         ├── SKILL.md
         ├── references/
-        │   ├── trust-vs-hobby-signals.md
-        │   └── maintainer-due-diligence.md
-        ├── examples/
-        │   └── sample-trust-verdicts.md
+        │   └── dockerfile-hardening.md
         └── scripts/
-            └── check_trust.py
+            └── audit_containers.py
 ```
 
 ---
