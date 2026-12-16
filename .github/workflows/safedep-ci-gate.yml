@@ -18,10 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -45,7 +45,7 @@ jobs:
 
       - name: Upload safedep JSON Audit Reports
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: safedep-audit-reports
           path: safedep-reports/*.json
@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Detect project ecosystems
         id: detect
@@ -69,7 +69,7 @@ jobs:
       # --- Go: govulncheck ---
       - name: Setup Go
         if: steps.detect.outputs.go == 'true'
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a4a # v5.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -82,14 +82,14 @@ jobs:
       # --- Rust: cargo-deny ---
       - name: Run cargo-deny (advisories, licenses, bans, sources)
         if: steps.detect.outputs.rust == 'true'
-        uses: EmbarkStudios/cargo-deny-action@e6d058f1a8b03051962728b594452b54865359a2 # v2.0.12
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
 
       # --- Python: pip-audit ---
       - name: Setup Python for pip-audit
         if: steps.detect.outputs.python == 'true'
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -106,7 +106,7 @@ jobs:
       # --- Containers: Trivy + Cosign ---
       - name: Run Trivy filesystem & IaC scan (HIGH/CRITICAL)
         if: steps.detect.outputs.docker == 'true'
-        uses: aquasecurity/trivy-action@b6643a29fcbd7f34b66973f17f4c82b18ebb7353 # 0.33.1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -115,7 +115,7 @@ jobs:
 
       - name: Install Cosign (Sigstore image signature verification)
         if: steps.detect.outputs.docker == 'true'
-        uses: sigstore/cosign-installer@3454372f433994194420e340c0204c92239897d2 # v3.8.1
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Verify Cosign availability for base image attestation checks
         if: steps.detect.outputs.docker == 'true'
