@@ -26,7 +26,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "safedep-peer-benchmark/1.0"
+USER_AGENT = "trusted-deps-peer-benchmark/1.0"
 
 
 def load_sibling(name: str, rel_parts: tuple[str, ...]):
@@ -374,9 +374,9 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
     args = parser.parse_args()
 
-    audit_pkg_mod = load_sibling("safedep_audit_pkg", ("library-selection", "scripts", "audit_package.py"))
-    trust_mod = load_sibling("safedep_check_trust", ("dependency-trust", "scripts", "check_trust.py"))
-    lic_mod = load_sibling("safedep_check_license", ("license-compliance", "scripts", "check_license.py"))
+    audit_pkg_mod = load_sibling("trusted_deps_audit_pkg", ("library-selection", "scripts", "audit_package.py"))
+    trust_mod = load_sibling("trusted_deps_check_trust", ("dependency-trust", "scripts", "check_trust.py"))
+    lic_mod = load_sibling("trusted_deps_check_license", ("license-compliance", "scripts", "check_license.py"))
     if not audit_pkg_mod or not trust_mod or not lic_mod:
         print("Error: required sibling scripts (audit_package.py / check_trust.py / check_license.py) not found (fail-closed)", file=sys.stderr)
         return 3

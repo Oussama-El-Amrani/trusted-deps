@@ -1,4 +1,4 @@
-name: safedep CI
+name: trusted-deps CI
 
 on:
   pull_request:
@@ -27,5 +27,5 @@ jobs:
       - name: Run zero-dependency unittest suite
         run: python3 -m unittest discover -s tests -v
 
-      - name: Self-audit CI workflows with safedep
+      - name: Self-audit CI workflows with trusted-deps
         run: python3 skills/ci-supply-chain/scripts/audit_ci_pipelines.py --path .

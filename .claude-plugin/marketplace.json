@@ -1,5 +1,5 @@
 {
-  "name": "safedep",
+  "name": "trusted-deps",
   "owner": {
     "name": "Oussama-El-Amrani",
     "url": "https://github.com/Oussama-El-Amrani"
@@ -10,7 +10,7 @@
   },
   "plugins": [
     {
-      "name": "safedep",
+      "name": "trusted-deps",
       "source": "./",
       "description": "7-skill supply-chain security suite + zero-dependency fail-closed Python 3 CLIs and PreToolUse hooks for mission-critical software.",
       "version": "1.0.0",

@@ -11,7 +11,7 @@ Behavior:
       * Python dependency confusion (`--extra-index-url`)
       * Known banned / archived / copyleft / unsound packages
       * Unpinned floating versions (`@latest`, `@*`)
-  - GATE (mode via SAFEDEP_HOOK_MODE):
+  - GATE (mode via TRUSTED_DEPS_HOOK_MODE):
       * `ask` (default): Prompts user (`force_ask` / `ask`) on any new package
         install command (`npm/pnpm/yarn/bun add|install <pkg>`, `pip/uv/poetry
         install|add <pkg>`, `go get <pkg>`, `cargo add <pkg>`) so unvetted
@@ -135,13 +135,13 @@ def evaluate_command(command: str, mode: str) -> tuple[str, str]:
 
     # 1. Hard-block remote shell execution (curl | bash)
     if CURL_PIPE_RE.search(command):
-        return "deny", "safedep: Blocked remote script execution (curl/wget | sh). Download pinned artifacts with SHA-256 verification."
+        return "deny", "trusted-deps: Blocked remote script execution (curl/wget | sh). Download pinned artifacts with SHA-256 verification."
 
     # 2. Hard-block TLS bypass & dependency confusion flags
     if "--trusted-host" in command:
-        return "deny", "safedep: Blocked '--trusted-host' (disables TLS verification)."
+        return "deny", "trusted-deps: Blocked '--trusted-host' (disables TLS verification)."
     if "--extra-index-url" in command:
-        return "deny", "safedep: Blocked '--extra-index-url' (Python dependency-confusion risk)."
+        return "deny", "trusted-deps: Blocked '--extra-index-url' (Python dependency-confusion risk)."
 
     # 3. Inspect package installation commands
     for ecosystem, pat in INSTALL_PATTERNS:
@@ -150,7 +150,7 @@ def evaluate_command(command: str, mode: str) -> tuple[str, str]:
             continue
         raw_args = m.group(1)
         if "http://" in raw_args.lower():
-            return "deny", "safedep: Blocked insecure 'http://' package install URL."
+            return "deny", "trusted-deps: Blocked insecure 'http://' package install URL."
         packages = extract_packages_from_args(ecosystem, raw_args)
         if not packages:
             # Lockfile-only install (e.g., `npm install`, `pip install -r requirements.txt`)
@@ -159,29 +159,29 @@ def evaluate_command(command: str, mode: str) -> tuple[str, str]:
         for spec in packages:
             name, ver = strip_version_spec(ecosystem, spec)
             if ver in ("latest", "*"):
-                return "deny", f"safedep: Blocked unpinned floating install '{spec}'. Pin an exact version after vetting."
+                return "deny", f"trusted-deps: Blocked unpinned floating install '{spec}'. Pin an exact version after vetting."
             lookup = name.lower() if ecosystem != "go" else name
             if lookup in BANNED_PACKAGES:
-                return "deny", f"safedep: Blocked banned/legacy package '{name}' ({BANNED_PACKAGES[lookup]})."
+                return "deny", f"trusted-deps: Blocked banned/legacy package '{name}' ({BANNED_PACKAGES[lookup]})."
 
         if mode == "live":
             for spec in packages:
                 name, ver = strip_version_spec(ecosystem, spec)
                 rc, out = run_live_audit(ecosystem, name, ver)
                 if rc == 1:
-                    return "deny", f"safedep live audit REJECTED '{ecosystem}:{name}'. Run library-selection before installing. Details: {out[:240]}"
+                    return "deny", f"trusted-deps live audit REJECTED '{ecosystem}:{name}'. Run library-selection before installing. Details: {out[:240]}"
                 if rc == 3:
-                    return "deny", f"safedep live audit FAILED CLOSED (exit 3) for '{ecosystem}:{name}'. Verify manually before installing."
+                    return "deny", f"trusted-deps live audit FAILED CLOSED (exit 3) for '{ecosystem}:{name}'. Verify manually before installing."
                 if rc == 2:
-                    return "force_ask", f"safedep live audit flagged REVIEW (exit 2) for '{ecosystem}:{name}'. Confirm before installing."
+                    return "force_ask", f"trusted-deps live audit flagged REVIEW (exit 2) for '{ecosystem}:{name}'. Confirm before installing."
             return "allow", ""
 
         if mode == "strict":
-            return "deny", f"safedep (strict): Direct install of {packages} blocked until audited via library-selection + dependency-trust."
+            return "deny", f"trusted-deps (strict): Direct install of {packages} blocked until audited via library-selection + dependency-trust."
 
         return (
             "force_ask",
-            f"safedep: Installing {ecosystem} package(s) {packages}. Confirm you ran library-selection, license-compliance, and dependency-trust.",
+            f"trusted-deps: Installing {ecosystem} package(s) {packages}. Confirm you ran library-selection, license-compliance, and dependency-trust.",
         )
 
     return "allow", ""
@@ -215,10 +215,10 @@ def main() -> int:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        emit_antigravity("deny", "safedep: Malformed hook JSON payload on stdin (fail-closed).")
+        emit_antigravity("deny", "trusted-deps: Malformed hook JSON payload on stdin (fail-closed).")
         return 0
 
-    mode = os.environ.get("SAFEDEP_HOOK_MODE", "ask").strip().lower()
+    mode = os.environ.get("TRUSTED_DEPS_HOOK_MODE", "ask").strip().lower()
     is_claude = "tool_input" in data or "tool_name" in data
 
     if is_claude:

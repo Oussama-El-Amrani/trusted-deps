@@ -53,4 +53,4 @@ age cooldown** for automated dependency updates (except urgent security
 patches) and enforce required CI supply-chain status checks:
 
 - **Renovate cooldown template**: [resources/renovate-cooldown.json](./resources/renovate-cooldown.json)
-- **GitHub Actions CI gate template** (runs `safedep` `--json` CLIs + `govulncheck`, `cargo-deny`, `pip-audit`, `trivy`, `cosign`): [resources/safedep-ci-gate.yml](./resources/safedep-ci-gate.yml)
+- **GitHub Actions CI gate template** (runs `trusted-deps` `--json` CLIs + `govulncheck`, `cargo-deny`, `pip-audit`, `trivy`, `cosign`): [resources/trusted-deps-ci-gate.yml](./resources/trusted-deps-ci-gate.yml)

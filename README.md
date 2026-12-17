@@ -1,8 +1,8 @@
-# safedep
+# trusted-deps
 
 > **Safe, mission-critical library selection & dependency auditing for AI coding agents.**
 
-[![CI](https://github.com/Oussama-El-Amrani/safedep/actions/workflows/test.yml/badge.svg)](https://github.com/Oussama-El-Amrani/safedep/actions/workflows/test.yml)
+[![CI](https://github.com/Oussama-El-Amrani/trusted-deps/actions/workflows/test.yml/badge.svg)](https://github.com/Oussama-El-Amrani/trusted-deps/actions/workflows/test.yml)
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-Standard-blue.svg)](https://agentskills.io)
 [![Compatible Agents](https://img.shields.io/badge/Agents-Claude_Code_%7C_Antigravity_%7C_Cursor_%7C_Codex_%7C_Copilot-purple.svg)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
@@ -11,7 +11,7 @@
 
 ```bash
 # Quick Install (works with Claude Code, Antigravity, Cursor, Codex, Windsurf)
-npx skills add Oussama-El-Amrani/safedep
+npx skills add Oussama-El-Amrani/trusted-deps
 ```
 
 An open-source [Agent Skills](https://agentskills.io) suite that equips AI
@@ -47,7 +47,7 @@ This suite enforces:
 # 1. PreToolUse Hook blocks unsafe / unsound / legacy installs BEFORE execution
 $ echo '{"tool_name":"Bash","tool_input":{"command":"cargo add serde_yml"}}' | python3 hooks/pretooluse_dep_guard.py
 {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-  "permissionDecisionReason": "safedep: Blocked banned/legacy package 'serde_yml' (deprecated & unsound GHSA-hhw4-xg65-fp2x — use yaml_serde or yaml-rust2)."}}
+  "permissionDecisionReason": "trusted-deps: Blocked banned/legacy package 'serde_yml' (deprecated & unsound GHSA-hhw4-xg65-fp2x — use yaml_serde or yaml-rust2)."}}
 
 # 2. Strict Permissive-Only SPDX Gate catches sneaky commercial clauses
 $ python3 skills/license-compliance/scripts/check_license.py "Apache-2.0 WITH Commons-Clause"
@@ -89,7 +89,7 @@ Top Standard : date-fns (+52 pts, tier=PRODUCTION_GRADE, 0 CVEs, permissive lice
 
 ## Installation
 
-`safedep` follows the open [Agent Skills](https://agentskills.io) standard and
+`trusted-deps` follows the open [Agent Skills](https://agentskills.io) standard and
 works out of the box with **Claude Code**, **Google Antigravity**, **Cursor**,
 **OpenAI Codex CLI**, **GitHub Copilot**, **Windsurf**, and any other
 Agent Skills-compatible coding assistant.
@@ -101,11 +101,11 @@ Codex, Windsurf, and more:
 
 ```bash
 # Install all 7 skills
-npx skills add Oussama-El-Amrani/safedep
+npx skills add Oussama-El-Amrani/trusted-deps
 
 # Or install a single skill
-npx skills add Oussama-El-Amrani/safedep --skill dependency-audit
-npx skills add Oussama-El-Amrani/safedep --skill library-selection
+npx skills add Oussama-El-Amrani/trusted-deps --skill dependency-audit
+npx skills add Oussama-El-Amrani/trusted-deps --skill library-selection
 ```
 
 ### Option 2: Agent-Specific Installation
@@ -113,8 +113,8 @@ npx skills add Oussama-El-Amrani/safedep --skill library-selection
 First, clone this repository (or download a release):
 
 ```bash
-git clone https://github.com/Oussama-El-Amrani/safedep.git
-cd safedep
+git clone https://github.com/Oussama-El-Amrani/trusted-deps.git
+cd trusted-deps
 ```
 
 Then copy `skills/*` to your agent's project-local or global skills directory:
@@ -132,7 +132,7 @@ Then copy `skills/*` to your agent's project-local or global skills directory:
 
 ```bash
 # Via Claude Code native plugin marketplace
-/plugin marketplace add Oussama-El-Amrani/safedep
+/plugin marketplace add Oussama-El-Amrani/trusted-deps
 
 # Or manual project-local install
 mkdir -p /path/to/your-project/.claude/skills
@@ -265,7 +265,7 @@ Antigravity** and **Claude Code** JSON payloads) to:
   banned/archived/copyleft packages (`moment`, `pycrypto`, `psycopg`,
   `serde_yml`, `gopkg.in/yaml.v3`, `logback-classic`, etc.).
 - **Gate** any new package install (`npm/pnpm/yarn/bun add|install`,
-  `pip/uv/poetry install|add`, `go get`, `cargo add`) via `SAFEDEP_HOOK_MODE`:
+  `pip/uv/poetry install|add`, `go get`, `cargo add`) via `TRUSTED_DEPS_HOOK_MODE`:
   - `ask` *(default)*: forces explicit human confirmation before installing.
   - `live`: executes `audit_package.py --json` live and fails closed on
     `REJECT` (exit `1`) or `ERROR` (exit `3`).
@@ -283,12 +283,12 @@ cp hooks/pretooluse_dep_guard.py /path/to/your-project/.claude/hooks/
 # Merge hooks/claude-code-settings.json into .claude/settings.json
 ```
 
-### 2. Required GitHub Actions CI Status Check Template (`skills/ci-supply-chain/resources/safedep-ci-gate.yml`)
+### 2. Required GitHub Actions CI Status Check Template (`skills/ci-supply-chain/resources/trusted-deps-ci-gate.yml`)
 
-Copy [`skills/ci-supply-chain/resources/safedep-ci-gate.yml`](./skills/ci-supply-chain/resources/safedep-ci-gate.yml)
+Copy [`skills/ci-supply-chain/resources/trusted-deps-ci-gate.yml`](./skills/ci-supply-chain/resources/trusted-deps-ci-gate.yml)
 into your target application repository's `.github/workflows/` directory and
 mark both jobs as **Required Status Checks** in branch protection:
-- **`safedep-json-gates`**: Runs `audit_repo_deps.py --online --json`,
+- **`trusted-deps-json-gates`**: Runs `audit_repo_deps.py --online --json`,
   `audit_ci_pipelines.py --json`, and `audit_containers.py --json`, uploading
   JSON reports as artifacts.
 - **`native-ecosystem-scanners`**: Auto-detects project manifests/Dockerfiles
@@ -304,16 +304,16 @@ mark both jobs as **Required Status Checks** in branch protection:
 Follows the [Agent Skills](https://agentskills.io) progressive-disclosure layout:
 
 ```text
-safedep/
+trusted-deps/
 ├── .github/
 │   └── workflows/
-│       └── test.yml                  # CI testing safedep's own scripts & hooks
+│       └── test.yml                  # CI testing trusted-deps's own scripts & hooks
 ├── hooks/
 │   ├── antigravity-hooks.json
 │   ├── claude-code-settings.json
 │   └── pretooluse_dep_guard.py
 ├── tests/
-│   └── test_safedep.py               # Zero-dependency unittest suite
+│   └── test_trusted_deps.py               # Zero-dependency unittest suite
 ├── LICENSE
 ├── README.md
 └── skills/
@@ -372,7 +372,7 @@ safedep/
     │   │   └── ci-threats-and-controls.md
     │   ├── resources/
     │   │   ├── renovate-cooldown.json
-    │   │   └── safedep-ci-gate.yml
+    │   │   └── trusted-deps-ci-gate.yml
     │   └── scripts/
     │       └── audit_ci_pipelines.py
     └── container-supply-chain/

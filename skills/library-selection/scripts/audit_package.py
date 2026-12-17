@@ -27,7 +27,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "safedep-library-audit/1.0"
+USER_AGENT = "trusted-deps-library-audit/1.0"
 
 OSV_ECOSYSTEM_MAP = {
     "npm": "npm",
@@ -41,7 +41,7 @@ OSV_ECOSYSTEM_MAP = {
 def load_license_evaluator():
     """Load the shared strict SPDX evaluator from license-compliance skill."""
     checker_path = Path(__file__).resolve().parents[2] / "license-compliance" / "scripts" / "check_license.py"
-    spec = importlib.util.spec_from_file_location("safedep_check_license", checker_path)
+    spec = importlib.util.spec_from_file_location("trusted_deps_check_license", checker_path)
     if spec and spec.loader:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

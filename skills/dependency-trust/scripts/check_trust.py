@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-USER_AGENT = "safedep-dependency-trust/1.0"
+USER_AGENT = "trusted-deps-dependency-trust/1.0"
 
 
 def github_get(path: str, timeout: int = 15) -> tuple[Any | None, int | None, str | None]:

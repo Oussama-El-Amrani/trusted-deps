@@ -37,7 +37,7 @@ try:
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-USER_AGENT = "safedep-dependency-audit/1.0"
+USER_AGENT = "trusted-deps-dependency-audit/1.0"
 OSV_BATCH_CHUNK_SIZE = 500
 
 SKIP_DIRS = {

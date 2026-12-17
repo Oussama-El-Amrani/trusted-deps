@@ -1,4 +1,4 @@
-name: safedep Supply-Chain Gate
+name: trusted-deps Supply-Chain Gate
 
 on:
   pull_request:
@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  safedep-json-gates:
-    name: safedep Deterministic JSON Gates
+  trusted-deps-json-gates:
+    name: trusted-deps Deterministic JSON Gates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,30 +25,30 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run safedep Dependency & Lockfile Audit (--online --json)
+      - name: Run trusted-deps Dependency & Lockfile Audit (--online --json)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p safedep-reports
+          mkdir -p trusted-deps-reports
           python3 skills/dependency-audit/scripts/audit_repo_deps.py \
-            --path . --online --json > safedep-reports/dependency-audit.json
+            --path . --online --json > trusted-deps-reports/dependency-audit.json
 
-      - name: Run safedep CI/CD Supply-Chain Audit (--json)
+      - name: Run trusted-deps CI/CD Supply-Chain Audit (--json)
         run: |
           python3 skills/ci-supply-chain/scripts/audit_ci_pipelines.py \
-            --path . --json > safedep-reports/ci-supply-chain.json
+            --path . --json > trusted-deps-reports/ci-supply-chain.json
 
-      - name: Run safedep Container Supply-Chain Audit (--json)
+      - name: Run trusted-deps Container Supply-Chain Audit (--json)
         run: |
           python3 skills/container-supply-chain/scripts/audit_containers.py \
-            --path . --json > safedep-reports/container-supply-chain.json
+            --path . --json > trusted-deps-reports/container-supply-chain.json
 
-      - name: Upload safedep JSON Audit Reports
+      - name: Upload trusted-deps JSON Audit Reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: safedep-audit-reports
-          path: safedep-reports/*.json
+          name: trusted-deps-audit-reports
+          path: trusted-deps-reports/*.json
           retention-days: 30
 
   native-ecosystem-scanners:

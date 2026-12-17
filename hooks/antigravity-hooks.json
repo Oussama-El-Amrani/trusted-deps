@@ -1,5 +1,5 @@
 {
-  "safedep-dependency-guard": {
+  "trusted-deps-dependency-guard": {
     "enabled": true,
     "PreToolUse": [
       {

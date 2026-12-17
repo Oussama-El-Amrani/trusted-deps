@@ -22,7 +22,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "safedep-deprecation-audit/1.0"
+USER_AGENT = "trusted-deps-deprecation-audit/1.0"
 
 OSV_ECOSYSTEM_MAP = {
     "npm": "npm",

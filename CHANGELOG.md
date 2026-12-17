@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **safedep** are documented in this file.
+All notable changes to **trusted-deps** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `license-compliance`: Strict permissive-only SPDX recursive-descent parser (`check_license.py`) with safe `WITH`-exception allowlist and per-branch alias normalization.
   - `dependency-deprecation-audit`: Registry deprecation, archival, Maven `<relocation>`, Go `retract`/`// Deprecated:`, and `CRITICAL_EOL` checker (`check_deprecation.py`) + strangler-fig migration playbook.
   - `dependency-trust`: Production-grade vs. hobby/weekend project classifier (`check_trust.py`) with bot filtering, `<180d` anti-spoofing cap, weekend-burst detection, and org `SECURITY.md` detection.
-  - `ci-supply-chain`: GitHub Actions / GitLab CI / Makefile auditor (`audit_ci_pipelines.py`) enforcing 40-char SHA pinning and blocking `pull_request_target` + checkout and `curl | bash`, plus reusable `safedep-ci-gate.yml` and 7-day `renovate-cooldown.json` templates.
+  - `ci-supply-chain`: GitHub Actions / GitLab CI / Makefile auditor (`audit_ci_pipelines.py`) enforcing 40-char SHA pinning and blocking `pull_request_target` + checkout and `curl | bash`, plus reusable `trusted-deps-ci-gate.yml` and 7-day `renovate-cooldown.json` templates.
   - `container-supply-chain`: Dockerfile & docker-compose auditor (`audit_containers.py`) enforcing `@sha256:` digest pinning, non-root `USER`, and blocking `:latest`, EOL bases, `ADD http(s)://`, and `privileged: true`.
 - **Deterministic Enforcement**:
   - `hooks/pretooluse_dep_guard.py` (auto-detects Google Antigravity and Claude Code `PreToolUse` JSON contracts) + drop-in configs.
-  - Zero-dependency `unittest` suite (`tests/test_safedep.py`) and SHA-pinned `.github/workflows/test.yml`.
+  - Zero-dependency `unittest` suite (`tests/test_trusted_deps.py`) and SHA-pinned `.github/workflows/test.yml`.
   - Claude Code native marketplace manifest (`.claude-plugin/marketplace.json`).

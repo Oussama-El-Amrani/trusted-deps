@@ -1,4 +1,4 @@
-"""Zero-dependency unit & regression test suite for safedep scripts and hooks."""
+"""Zero-dependency unit & regression test suite for trusted-deps scripts and hooks."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def load_mod(name: str, rel_path: str):
     return mod
 
 
-class TestSafedepSuite(unittest.TestCase):
+class TestTrustedDepsSuite(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.cl = load_mod("cl", "skills/license-compliance/scripts/check_license.py")
